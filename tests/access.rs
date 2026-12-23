@@ -90,6 +90,7 @@ async fn token_and_session_access() {
         "/info",
         "/lookup?word=cat",
         "/word/cat?format=json",
+        "/lookup?word=cat&format=reader",
         "/res/test/cat.css",
         "/cat.css",
         "/_mdict/search.js",
@@ -173,7 +174,7 @@ async fn non_ascii_dictionary_name() {
         auth,
         registry: Arc::new(Registry::new(vec![entry])),
     }));
-    for format in ["md", "html", "json"] {
+    for format in ["md", "html", "json", "reader"] {
         let uri = format!("/lookup?word=cat&format={format}");
         let result = call(&app, "GET", &uri, &token, "").await;
         assert_eq!(result.status(), 200);
@@ -181,5 +182,12 @@ async fn non_ascii_dictionary_name() {
             result.headers()["x-dictionary"].as_bytes(),
             "英汉".as_bytes()
         );
+        if format == "reader" {
+            let body = to_bytes(result.into_body(), 1024).await.unwrap();
+            let sections: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(sections[0]["name"], "英汉");
+            assert_eq!(sections[0]["runs"][0]["text"], "cat");
+            assert_eq!(sections[0]["runs"][0]["bold"], true);
+        }
     }
 }

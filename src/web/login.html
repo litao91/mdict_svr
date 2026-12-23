@@ -3,38 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign in · MDict</title>
-  <link rel="icon" href="data:,">
+  <title>Connect to Dictionary</title>
+  <link rel="icon" href="/_mdict/books.svg">
   <link rel="stylesheet" href="/_mdict/style.css">
   <script defer src="/_mdict/login.js"></script>
 </head>
 <body class="entrance">
-  <main class="login">
-    <div class="illustration"></div>
-    <div class="panel">
-      <div class="brand">
-        <svg viewBox="0 0 32 28" aria-hidden="true"><path d="M2 5v19q7-2 14 2 7-4 14-2V5M16 26V6Q10 1 5 2v18q6 0 11 5 5-5 11-5V2q-5-1-11 4"/></svg>
-        MDict
+  <main>
+    <form id="login">
+      <img alt="" src="/_mdict/books.svg">
+      <h1>Connect to Dictionary</h1>
+      <p>Use your server address and access token.</p>
+      <label for="address">Server address</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24"><path d="M2 12h20M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-9-9q-8 9 0 18 8-9 0-18Z"/></svg>
+        <input id="address" readonly>
       </div>
-      <h1>Open your library</h1>
-      <p>Enter your access token to search your dictionaries.</p>
-      <form id="login">
-        <label for="token">Access token</label>
-        <div class="field">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="5"/><path d="m12 11 9-9m-3 3 3 3m-6 0 2 2"/></svg>
-          <input id="token" type="password" placeholder="Paste your token" required autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="message">
-          <button type="button" id="reveal" aria-label="Show token">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3l18 18"/></svg>
-          </button>
-        </div>
-        <p id="message" role="alert"></p>
-        <button class="primary" type="submit">Sign in
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
-        </button>
-      </form>
-      <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>Tokens are issued by your administrator.</p>
+      <label for="token">Access token</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24"><path d="M21 8a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 12 3 21m5-5 3 3m-6 0 2 2"/></svg>
+        <input id="token" type="password" placeholder="Paste your access token" required autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="message" autofocus>
+      </div>
+      <label class="check"><input type="checkbox" id="reveal">Show access token</label>
+      <div id="message" role="alert"></div>
+      <small>Use HTTPS for remote servers.</small>
+      <button type="submit">Connect</button>
       <noscript>Enable JavaScript to sign in.</noscript>
-    </div>
+    </form>
   </main>
 </body>
 </html>

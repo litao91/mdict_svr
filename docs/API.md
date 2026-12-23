@@ -73,7 +73,7 @@ The server also blocks scripts on direct dictionary HTML and resource responses.
 | **resource store** | A `.mdd` imported into a `.qmd` (flag `is_resource`), attached to a dictionary by name. Holds images/CSS/JS/audio referenced by definitions. |
 | **entry / record** | An *entry* is a unique headword (index key). A *record* is one stored payload. One entry can have several records (homographs), so `records ≥ entries`. |
 | **name** | The handle used in `?dict=` and `/res/{dict}/…`. Chosen via `--db NAME=PATH` (defaults to the file stem). |
-| **format** | `html` (default), `md`/`markdown`, or `json`. See [Output formats](#output-formats). |
+| **format** | `html` (default), `md`/`markdown`, `reader`, or `json`. See [Output formats](#output-formats). |
 
 ### Key normalization
 
@@ -99,7 +99,7 @@ server normalizes both sides.
   (`?word=ice%20cream`). Path segments are URL-decoded by the server.
 - **Success content types**:
   - definitions: `text/html; charset=utf-8`, `text/markdown; charset=utf-8`, or
-    `application/json` (for `format=json`)
+    `application/json` (for `format=json` or `format=reader`)
   - resources: a best-effort type from the file extension
     (`mime_guess`), else `application/octet-stream`
   - metadata: `application/json`
@@ -199,7 +199,7 @@ Primary lookup. Returns the definition of a word as HTML or Markdown.
 | --- | --- | --- | --- |
 | `word` | **yes** | — | The headword. Percent-encode spaces/punctuation. Blank → `400`. |
 | `dict` | no | *all* | Restrict to one dictionary by name. Unknown name → `404`. Omit to search every dictionary. |
-| `format` | no | `html` | `html`, `md`/`markdown`/`text/markdown`/`text/x-markdown` for Markdown, or `json`/`application/json`. Also inferred from `Accept`. |
+| `format` | no | `html` | `html`, `md`/`markdown`/`text/markdown`/`text/x-markdown` for Markdown, `reader` for text sections, or `json`/`application/json`. Also inferred from `Accept`. |
 
 **Responses**
 
@@ -386,6 +386,27 @@ HTML — Markdown is derived, keeping a single source of truth. Conversion is
 best-effort: dictionary markup varies, so the result is a readable approximation,
 not a lossless round-trip. Links, phonetics, and part-of-speech labels survive
 well; exotic styling does not.
+
+### Reader (`format=reader`)
+
+The web reader uses this JSON array of text sections. Each section has the
+dictionary name, pronunciation and part of speech when recognized, and an
+ordered array of styled text runs. Concatenating their `text` values preserves
+line breaks. A non-null `link` is a word to look up in the selected dictionary.
+
+```json
+[{
+  "name": "English",
+  "pronunciation": "pɛə",
+  "part": "noun",
+  "runs": [
+    {"text": "a ", "bold": false, "italic": false, "link": null},
+    {"text": "fruit", "bold": true, "italic": false, "link": "fruit"}
+  ]
+}]
+```
+
+A media-only entry can yield an empty array. Use `format=json` for its original HTML.
 
 ### JSON (`format=json`)
 

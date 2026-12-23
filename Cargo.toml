@@ -41,6 +41,8 @@ memmap2 = "0.9.12"
 
 # HTML -> Markdown at query time
 html2md = "0.2.17"
+pulldown-cmark = { version = "0.13", default-features = false }
+form_urlencoded = "1.2"
 
 # resource content types
 mime_guess = "2.0.5"

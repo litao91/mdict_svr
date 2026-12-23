@@ -109,7 +109,15 @@ mdict_svr serve \
 ```
 
 Open [the dictionary page](http://127.0.0.1:8080/) and paste the token.
-Search all dictionaries or select one. Sign out to end the browser session.
+Choose a dictionary tab or **All**, then type a word to see matches. Use the
+arrow keys to browse matches and Enter for an exact lookup. Click any word
+in the definition to follow it, or use the blue return arrow to go back.
+Escape clears the search and shows recent entries from this page.
+
+The sliders menu lets you enable **Hover lookup** in the reading pane, copy a
+definition, switch to **Original entry** for images and audio, or sign out.
+Your dictionary and hover preferences stay in this browser. Sign out to end
+the browser session.
 Sessions expire after 12 hours. Before allowing remote access, put the server
 behind an HTTPS reverse proxy. The browser uses a `Secure` cookie.
 
@@ -122,8 +130,8 @@ are ignored.
 
 | Method & path                             | Description                                                       |
 | ----------------------------------------- | ----------------------------------------------------------------- |
-| `GET /lookup?word=<w>&dict=<name>&format=html\|md\|json` | Definition of `<w>`. `dict` optional; `format` defaults to `html`. |
-| `GET /word/<w>?dict=<name>&format=html\|md\|json`        | Same, word in the path.                                    |
+| `GET /lookup?word=<w>&dict=<name>&format=html\|md\|json\|reader` | Definition of `<w>`. `dict` optional; `format` defaults to `html`. |
+| `GET /word/<w>?dict=<name>&format=html\|md\|json\|reader`        | Same, word in the path.                                    |
 | `GET /res/<dict>/<path>`                  | A resource from that dictionary's `.mdd` (correct `Content-Type`)  |
 | `GET /<path>`                             | Asset fallback: serves a root-relative resource referenced by a definition |
 | `GET /dicts`                              | JSON list of loaded dictionaries and their metadata                |
@@ -147,6 +155,7 @@ Either way the responding dictionary name(s) are in the `X-Dictionary` response
 header. `format` may also be implied by `Accept: text/markdown` or
 `Accept: application/json`. Markdown is produced by converting the stored HTML at
 query time (in a blocking task), so the database keeps a single source of truth.
+`format=reader` returns [styled text sections](docs/API.md#reader-formatreader) for the web reader.
 `format=json` wraps the same HTML in a JSON envelope
 (`{"word","format","dictionaries","html"}`) for programmatic clients. A missing
 word returns `404` JSON; an unknown `dict` returns `404` JSON.

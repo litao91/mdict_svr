@@ -1,13 +1,11 @@
+document.querySelector('#address').value = location.origin + '/';
 const token = document.querySelector('#token');
 const message = document.querySelector('#message');
 const reveal = document.querySelector('#reveal');
 const submit = document.querySelector('button[type=submit]');
 
-reveal.onclick = () => {
-  const hidden = token.type === 'password';
-  token.type = hidden ? 'text' : 'password';
-  reveal.setAttribute('aria-label', hidden ? 'Hide token' : 'Show token');
-  token.focus();
+reveal.onchange = () => {
+  token.type = reveal.checked ? 'text' : 'password';
 };
 token.oninput = () => {
   message.textContent = '';

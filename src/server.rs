@@ -19,6 +19,7 @@ use crate::lookup::Dict;
 use crate::md::{decode_record, html_to_markdown};
 
 mod access;
+mod reader;
 
 /// One loaded dictionary plus its optional resource store.
 pub struct DictEntry {
@@ -131,17 +132,19 @@ async fn info(State(st): State<Arc<AppState>>) -> Response {
 pub enum Format {
     Html,
     Markdown,
+    Reader,
     Json,
 }
 
 /// Decide the output format from the `format` param, falling back to `Accept`.
-/// `format` accepts `html`, `md`/`markdown`, or `json`; the `Accept` header is
+/// `format` accepts `html`, `md`/`markdown`, `reader`, or `json`; the `Accept` header is
 /// only honored for Markdown and JSON (HTML is the default).
 fn parse_format(fmt: Option<&str>, headers: &HeaderMap) -> Format {
     if let Some(f) = fmt {
         let f = f.trim().to_ascii_lowercase();
         return match f.as_str() {
             "md" | "markdown" | "text/markdown" | "text/x-markdown" => Format::Markdown,
+            "reader" => Format::Reader,
             "json" | "application/json" => Format::Json,
             _ => Format::Html,
         };
@@ -238,7 +241,7 @@ async fn respond_definition(
     // src="txbapple.jpg") resolve at the origin root regardless of whether the
     // page was served from /lookup or /word/<w>; the fallback route then serves
     // them from the resource store.
-    let html_body = {
+    let html_body = || {
         let inner = if multi {
             matches
                 .iter()
@@ -260,9 +263,22 @@ async fn respond_definition(
             "word": word,
             "format": "html",
             "dictionaries": names,
-            "html": html_body,
+            "html": html_body(),
         }))
         .into_response(),
+        Format::Reader => {
+            let word = word.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let entries = matches
+                    .into_iter()
+                    .map(|(name, html)| reader::section(&word, name, &html_to_markdown(&html)))
+                    .filter(|section| !section.runs.is_empty())
+                    .collect::<Vec<_>>();
+                Json(entries).into_response()
+            })
+            .await
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
         Format::Markdown => {
             // Convert each dictionary's HTML off the async worker, then combine.
             let htmls: Vec<String> = matches.iter().map(|(_, h)| h.clone()).collect();
@@ -294,7 +310,7 @@ async fn respond_definition(
         }
         Format::Html => (
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            html_body,
+            html_body(),
         )
             .into_response(),
     };
@@ -476,6 +492,7 @@ mod tests {
         let h = HeaderMap::new();
         assert_eq!(parse_format(Some("json"), &h), Format::Json);
         assert_eq!(parse_format(Some("JSON"), &h), Format::Json);
+        assert_eq!(parse_format(Some("reader"), &h), Format::Reader);
         assert_eq!(parse_format(Some("md"), &h), Format::Markdown);
         assert_eq!(parse_format(Some("html"), &h), Format::Html);
         assert_eq!(parse_format(Some("nonsense"), &h), Format::Html);
@@ -488,6 +505,7 @@ mod tests {
         h.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
         assert_eq!(parse_format(None, &h), Format::Json);
         // An explicit param wins over the Accept header.
+        assert_eq!(parse_format(Some("reader"), &h), Format::Reader);
         assert_eq!(parse_format(Some("md"), &h), Format::Markdown);
         // A browser's wildcard Accept stays HTML.
         let mut h2 = HeaderMap::new();
