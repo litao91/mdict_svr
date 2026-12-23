@@ -2,7 +2,7 @@
 
 Import [MDict](https://en.wikipedia.org/wiki/MDict) dictionaries (`.mdx` words,
 `.mdd` resources) into a packed, memory-mapped, binary-searchable index, then
-serve word lookups over HTTP as **HTML** or **Markdown**.
+serve a **token-protected dictionary page** and an HTTP API with HTML, Markdown and JSON output.
 
 Written in Rust, async with **tokio** + **axum**. The MDX/MDD reader is
 implemented from scratch (MDict v1.x and v2.0: UTF-16LE/UTF-8/GB18030 keys,
@@ -66,6 +66,26 @@ mdict_svr lookup apple --db dict.qmd --format html
 mdict_svr lookup apple --db dict.qmd --format md
 ```
 
+## Grant access
+
+Generate a token before starting the server. Only the CLI can issue tokens.
+There is no registration or HTTP token management endpoint.
+
+```bash
+mdict_svr token generate --name laptop
+mdict_svr token list
+```
+
+Save the token when it appears. The optional name and token ID let you identify
+it later. To revoke access, run `mdict_svr token revoke <ID>` with the ID from
+`token list`. Revoking a token invalidates its browser sessions too.
+
+The CLI and server share an embedded Turso database, `mdict-auth.db` in the
+working directory. Use the same `--auth-db /absolute/path/auth.db` for both if
+you run them from different directories. Keep the database and its sidecar files
+in a private directory on local storage. No cloud credentials are needed.
+Dictionary data stays in the read-only `.qmd` files. Offline commands are unchanged.
+
 ## Serve
 
 Serve one or more dictionaries. Each `--db` is `NAME=PATH`, a bare `PATH` to a
@@ -88,7 +108,17 @@ mdict_svr serve \
     --addr 127.0.0.1:8080
 ```
 
+Open [the dictionary page](http://127.0.0.1:8080/) and paste the token.
+Search all dictionaries or select one. Sign out to end the browser session.
+Sessions expire after 12 hours. Before allowing remote access, put the server
+behind an HTTPS reverse proxy. The browser uses a `Secure` cookie.
+
 ### HTTP API
+
+Send `Authorization: Bearer <token>` on every API request, including health
+checks and resources. The examples use the shell variable `TOKEN`. To enter a
+saved token in Bash, run `read -rs -p 'Access token: ' TOKEN`. Tokens in URLs
+are ignored.
 
 | Method & path                             | Description                                                       |
 | ----------------------------------------- | ----------------------------------------------------------------- |
@@ -122,12 +152,12 @@ query time (in a blocking task), so the database keeps a single source of truth.
 word returns `404` JSON; an unknown `dict` returns `404` JSON.
 
 ```bash
-curl 'http://127.0.0.1:8080/dicts'
-curl 'http://127.0.0.1:8080/lookup?word=apple&format=md'          # search all
-curl 'http://127.0.0.1:8080/lookup?word=apple&format=json'        # JSON envelope
-curl 'http://127.0.0.1:8080/lookup?word=apple&dict=oxford'        # one dict, HTML
-curl -i 'http://127.0.0.1:8080/lookup?word=zzz'                   # 404 JSON
-curl 'http://127.0.0.1:8080/res/oxford/xiaoxuesheng.css'          # a resource
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/dicts'
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup?word=apple&format=md'          # search all
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup?word=apple&format=json'        # JSON envelope
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup?word=apple&dict=oxford'        # one dict, HTML
+curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/lookup?word=zzz'                   # 404 JSON
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/res/oxford/xiaoxuesheng.css'          # a resource
 ```
 
 ## Tests
@@ -138,7 +168,7 @@ cargo test
 
 Covers RIPEMD128 known-answer vectors, the index cipher round-trip, zlib/stored
 block decoding, `qmd` round-trip (including duplicate keys and a >64 KiB record
-that would overflow qingjian's `u16` length), key normalization, and HTML→MD.
+that would overflow qingjian's `u16` length), key normalization, HTML→MD, token persistence, route protection, sign-out and revocation.
 
 ## Notes / limitations
 

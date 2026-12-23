@@ -5,10 +5,12 @@ the CLI that produces and serves the databases, the on-disk `qmd` container, and
 the exact request/response shapes, status codes, headers, and error bodies.
 
 - [Overview](#overview)
+- [Authentication](#authentication)
 - [Concepts](#concepts)
 - [Conventions](#conventions)
 - [HTTP endpoints](#http-endpoints)
   - [`GET /health`](#get-health)
+  - [`GET /suggest`](#get-suggest)
   - [`GET /dicts`](#get-dicts)
   - [`GET /info`](#get-info)
   - [`GET /lookup`](#get-lookup)
@@ -35,7 +37,33 @@ definition can be returned as the dictionary's original **HTML** or converted to
 **Markdown** on request. One server can host **many dictionaries** at once and
 search across them.
 
-There is no API key, no request body, and no state: every endpoint is a `GET`.
+## Authentication
+
+An operator issues access tokens with [`mdict_svr token generate`](#token).
+There is no registration. The dictionary page, all dictionary API routes,
+resources and health checks require a valid token or browser session.
+
+**API clients** send `Authorization: Bearer <token>` on every request. In the
+Bash examples below, set `TOKEN` with `read -rs -p 'Access token: ' TOKEN`.
+Query parameters cannot authenticate a request. An explicit authorization
+header takes precedence over a cookie. Invalid or missing credentials on the
+API return `401` with `WWW-Authenticate: Bearer` and `{"error":"unauthorized"}`.
+
+**Browser users** visit `/` and enter their token. Use HTTPS for remote access.
+The server listens on plain HTTP, so terminate TLS at a reverse proxy. Local
+development works at `http://127.0.0.1:8080/` in Chromium.
+
+| Request | Behavior |
+| --- | --- |
+| `GET /` | Search page. Redirects to `/login` with `303` if there is no valid session or authorization header. |
+| `GET /login` | Public sign-in page. Its stylesheet, illustration and sign-in script are public. |
+| `POST /session` | Requires a bearer token. Returns `204` with a new 12-hour `Secure`, `HttpOnly`, `SameSite=Strict` cookie. |
+| `DELETE /session` | Requires a valid session cookie. Invalidates the browser session and clears its cookie. Returns `204`. The CLI token remains valid. |
+
+The server stores SHA-256 digests of random tokens and session IDs. It checks
+revocation on each request. Responses carry `Cache-Control: no-store`. The
+search page displays dictionary HTML in a sandboxed frame with scripts disabled.
+The server also blocks scripts on direct dictionary HTML and resource responses.
 
 ## Concepts
 
@@ -66,7 +94,7 @@ server normalizes both sides.
 
 - **Base URL**: `http://<addr>` where `<addr>` is `serve --addr` (default
   `127.0.0.1:8080`). No path prefix; there is no `/v1`.
-- **Method**: all endpoints are `GET`.
+- **Method**: dictionary endpoints use `GET`. See [Authentication](#authentication) for session methods.
 - **Request encoding**: query parameters must be percent-encoded
   (`?word=ice%20cream`). Path segments are URL-decoded by the server.
 - **Success content types**:
@@ -89,7 +117,7 @@ server normalizes both sides.
 
 ### `GET /health`
 
-Liveness probe. Always `200` once the server is up.
+Authenticated liveness probe. Returns `200` with valid credentials.
 
 **Response** `200 text/plain; charset=utf-8`
 
@@ -98,10 +126,17 @@ ok
 ```
 
 ```bash
-curl -i http://127.0.0.1:8080/health
+curl -H "Authorization: Bearer $TOKEN" -i http://127.0.0.1:8080/health
 ```
 
 ---
+
+### `GET /suggest`
+
+Send an authenticated request to `/suggest?prefix=app&dict=CALD4` to retrieve up to
+40 matching headwords in index order, for example `{"words":["apple"]}`. Omit
+`dict` to merge and deduplicate matches across all dictionaries. Matching uses
+the same case normalization as word lookup. An empty prefix returns no words.
 
 ### `GET /dicts`
 
@@ -143,7 +178,7 @@ Lists every loaded dictionary with its metadata. Use it to discover the valid
 | `has_resources` | boolean | Whether a resource store is attached. |
 
 ```bash
-curl -s http://127.0.0.1:8080/dicts | jq
+curl -H "Authorization: Bearer $TOKEN" -s http://127.0.0.1:8080/dicts | jq
 ```
 
 ---
@@ -184,13 +219,13 @@ Primary lookup. Returns the definition of a word as HTML or Markdown.
 
 ```bash
 # HTML (default), searching all dictionaries
-curl -i 'http://127.0.0.1:8080/lookup?word=apple'
+curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/lookup?word=apple'
 
 # Markdown from one dictionary
-curl -s 'http://127.0.0.1:8080/lookup?word=apple&dict=oxford&format=md'
+curl -H "Authorization: Bearer $TOKEN" -s 'http://127.0.0.1:8080/lookup?word=apple&dict=oxford&format=md'
 
 # JSON envelope (html as a field)
-curl -s 'http://127.0.0.1:8080/lookup?word=apple&format=json'
+curl -H "Authorization: Bearer $TOKEN" -s 'http://127.0.0.1:8080/lookup?word=apple&format=json'
 ```
 
 `200` JSON body (`format=json`):
@@ -288,7 +323,7 @@ browser resolves them against this endpoint.
 **Example**
 
 ```bash
-curl -i 'http://127.0.0.1:8080/res/oxford/xiaoxuesheng.css'
+curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/res/oxford/xiaoxuesheng.css'
 ```
 
 > Resources require importing the companion `.mdd` and launching the server with
@@ -313,7 +348,7 @@ the browser requests from this origin.
   `{ "error": "resource not found", "path": "<path>" }`).
 
 ```bash
-curl -i 'http://127.0.0.1:8080/media/english/thumb/f/fru/fruit/fruit.jpg'
+curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/media/english/thumb/f/fru/fruit/fruit.jpg'
 ```
 
 ### How definition URLs are made to work
@@ -384,8 +419,8 @@ client can rely on JSON for both outcomes when it asks for `format=json`.
 `*/*`) selects HTML.
 
 ```bash
-curl -H 'Accept: text/markdown' 'http://127.0.0.1:8080/lookup?word=book'
-curl -H 'Accept: application/json' 'http://127.0.0.1:8080/lookup?word=book'
+curl -H "Authorization: Bearer $TOKEN" -H 'Accept: text/markdown' 'http://127.0.0.1:8080/lookup?word=book'
+curl -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' 'http://127.0.0.1:8080/lookup?word=book'
 ```
 
 ## Multi-dictionary resolution
@@ -409,6 +444,8 @@ When `dict=NAME` is given, only that dictionary is searched (unknown name →
 
 | Status | When | Body |
 | --- | --- | --- |
+| `401` | missing, invalid or revoked credentials | `{"error":"unauthorized"}` |
+| `503` | authentication storage unavailable | `{"error":"authentication unavailable"}` |
 | `400` | `/lookup` with missing/blank `word` | `{"error":"missing 'word' query parameter"}` |
 | `404` | word absent from the selected/all dictionaries | `{"error":"not found","word":"<w>"}` |
 | `404` | `?dict=` names an unknown dictionary | `{"error":"unknown dictionary","dict":"<name>"}` |
@@ -425,6 +462,23 @@ All errors are `application/json`.
 ```
 mdict_svr <COMMAND>
 ```
+
+### `token`
+
+```
+mdict_svr token generate [--name <LABEL>] [--auth-db <PATH>]
+mdict_svr token list [--auth-db <PATH>]
+mdict_svr token revoke <ID> [--auth-db <PATH>]
+```
+
+`generate` prints a new token once to stdout and its ID to stderr. `list`
+prints active token IDs and labels. `revoke` takes the ID and disables both
+API access and browser sessions for that token. Tokens remain valid until revoked.
+
+The server and CLI must use the same local Turso database, defaulting to
+`mdict-auth.db` in the current directory. On 64-bit Unix the server enables
+Turso's experimental multiprocess WAL for live changes. On other platforms,
+stop the server before managing tokens. Keep the database and sidecars private.
 
 ### `import`
 
@@ -480,13 +534,14 @@ Exits `2` and prints `not found: <WORD>` to stderr when the word is absent.
 Run the HTTP server with one or more dictionaries.
 
 ```
-mdict_svr serve --db <NAME=PATH|PATH|DIR> [--db ...] [--res <NAME=PATH|PATH|DIR> ...] [--addr <ADDR>]
+mdict_svr serve --db <NAME=PATH|PATH|DIR> [--db ...] [--res <NAME=PATH|PATH|DIR> ...] [--addr <ADDR>] [--auth-db <PATH>]
 ```
 
 | Flag | Required | Description |
 | --- | --- | --- |
 | `--db <spec>` | yes (repeatable) | A dictionary. `NAME=PATH`, a bare `PATH` to a `.qmd` (name = file stem), **or a directory** (scanned recursively for `*.qmd`). |
 | `--res <spec>` | no (repeatable) | A resource store. `NAME=PATH` attaches to dictionary `NAME`; a bare `PATH` attaches to the sole dictionary (ambiguous with several → error); a directory is scanned for `*.res.qmd`. |
+| `--auth-db <PATH>` | no | Turso token database, default `mdict-auth.db`. The server requires at least one active token at startup. |
 | `--addr <ADDR>` | no | Bind address, default `127.0.0.1:8080`. |
 
 **Directory scanning.** When a `--db` (or `--res`) path is a directory it is
@@ -609,26 +664,27 @@ mdict_svr import --mdx oxfordPrimary.mdx -o oxford.qmd
 # mdict_svr import --mdx oxfordPrimary.mdx --mdd oxfordPrimary.mdd \
 #     -o oxford.qmd --res-out oxford.res.qmd
 
-# 2. Serve two dictionaries
+# 2. Issue a token and serve two dictionaries
+TOKEN=$(mdict_svr token generate --name example)
 mdict_svr serve --db oxford=oxford.qmd --res oxford=oxford.res.qmd \
                 --db backup=oxford.qmd --addr 127.0.0.1:8080 &
 
 # 3. Discover what is loaded
-curl -s localhost:8080/dicts | jq '.dictionaries[].name'
+curl -H "Authorization: Bearer $TOKEN" -s localhost:8080/dicts | jq '.dictionaries[].name'
 # "oxford"
 # "backup"
 
 # 4. Look up a word (searches all; both match -> combined, labeled)
-curl -sD - 'localhost:8080/lookup?word=apple&format=md' | grep -i x-dictionary
+curl -H "Authorization: Bearer $TOKEN" -sD - 'localhost:8080/lookup?word=apple&format=md' | grep -i x-dictionary
 # x-dictionary: oxford,backup
 
 # 5. Scope to one dictionary, get HTML
-curl -s 'localhost:8080/lookup?word=apple&dict=oxford' | head -c 120
+curl -H "Authorization: Bearer $TOKEN" -s 'localhost:8080/lookup?word=apple&dict=oxford' | head -c 120
 
 # 6. Fetch a referenced asset so the HTML renders
-curl -sI 'localhost:8080/res/oxford/xiaoxuesheng.css' | grep -i content-type
+curl -H "Authorization: Bearer $TOKEN" -sI 'localhost:8080/res/oxford/xiaoxuesheng.css' | grep -i content-type
 
 # 7. Misses
-curl -s 'localhost:8080/lookup?word=zzz'      # {"error":"not found","word":"zzz"}
-curl -s 'localhost:8080/lookup?word=apple&dict=nope'  # {"error":"unknown dictionary","dict":"nope"}
+curl -H "Authorization: Bearer $TOKEN" -s 'localhost:8080/lookup?word=zzz'      # {"error":"not found","word":"zzz"}
+curl -H "Authorization: Bearer $TOKEN" -s 'localhost:8080/lookup?word=apple&dict=nope'  # {"error":"unknown dictionary","dict":"nope"}
 ```

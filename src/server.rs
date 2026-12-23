@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode, Uri},
+    middleware,
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -16,6 +17,8 @@ use serde_json::json;
 
 use crate::lookup::Dict;
 use crate::md::{decode_record, html_to_markdown};
+
+mod access;
 
 /// One loaded dictionary plus its optional resource store.
 pub struct DictEntry {
@@ -52,6 +55,7 @@ impl Registry {
 /// Shared server state.
 pub struct AppState {
     pub registry: Arc<Registry>,
+    pub auth: crate::auth::AuthStore,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,13 +68,33 @@ pub struct LookupParams {
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route(
+            "/",
+            get(async || access::page(include_str!("web/index.html"))),
+        )
+        .route(
+            "/_mdict/search.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("web/search.js"),
+                )
+            }),
+        )
         .route("/health", get(health))
         .route("/info", get(info))
         .route("/dicts", get(dicts))
+        .route("/suggest", get(suggest))
         .route("/lookup", get(lookup))
         .route("/word/{word}", get(lookup_path))
         .route("/res/{dict}/{*path}", get(resource))
         .fallback(fallback_resource)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            access::require_access,
+        ))
+        .merge(access::public_routes())
+        .layer(middleware::map_response(access::response_headers))
         .with_state(state)
 }
 
@@ -151,7 +175,11 @@ fn rewrite_urls(html: &str, dict: &str) -> String {
 /// Collect the raw HTML for `word` from the selected dictionary (or all of them).
 /// Returns `(dict_name, html)` pairs in registry order, with URLs rewritten for
 /// that dictionary.
-fn gather_html(st: &AppState, word: &str, dict: Option<&str>) -> Result<Vec<(String, String)>, Response> {
+fn gather_html(
+    st: &AppState,
+    word: &str,
+    dict: Option<&str>,
+) -> Result<Vec<(String, String)>, Response> {
     let entries: Vec<&DictEntry> = match dict {
         Some(name) => match st.registry.get(name) {
             Some(e) => vec![e],
@@ -182,7 +210,12 @@ fn gather_html(st: &AppState, word: &str, dict: Option<&str>) -> Result<Vec<(Str
     Ok(out)
 }
 
-async fn respond_definition(st: &Arc<AppState>, word: &str, dict: Option<&str>, format: Format) -> Response {
+async fn respond_definition(
+    st: &Arc<AppState>,
+    word: &str,
+    dict: Option<&str>,
+    format: Format,
+) -> Response {
     let matches = match gather_html(st, word, dict) {
         Ok(m) => m,
         Err(resp) => return resp,
@@ -197,7 +230,7 @@ async fn respond_definition(st: &Arc<AppState>, word: &str, dict: Option<&str>, 
 
     let names: Vec<&str> = matches.iter().map(|(n, _)| n.as_str()).collect();
     let xdict = names.join(",");
-    let xdict_header = header::HeaderName::from_static("x-dictionary");
+
     let multi = matches.len() > 1;
 
     // The combined HTML body, identical for the `html` and `json` formats:
@@ -222,17 +255,14 @@ async fn respond_definition(st: &Arc<AppState>, word: &str, dict: Option<&str>, 
         format!("<base href=\"/\">\n{inner}")
     };
 
-    match format {
-        Format::Json => (
-            [(xdict_header, xdict.as_str())],
-            Json(json!({
-                "word": word,
-                "format": "html",
-                "dictionaries": names,
-                "html": html_body,
-            })),
-        )
-            .into_response(),
+    let mut response = match format {
+        Format::Json => Json(json!({
+            "word": word,
+            "format": "html",
+            "dictionaries": names,
+            "html": html_body,
+        }))
+        .into_response(),
         Format::Markdown => {
             // Convert each dictionary's HTML off the async worker, then combine.
             let htmls: Vec<String> = matches.iter().map(|(_, h)| h.clone()).collect();
@@ -257,23 +287,53 @@ async fn respond_definition(st: &Arc<AppState>, word: &str, dict: Option<&str>, 
                 mds.into_iter().next().unwrap_or_default()
             };
             (
-                [
-                    (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
-                    (xdict_header, xdict.as_str()),
-                ],
+                [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
                 body,
             )
                 .into_response()
         }
         Format::Html => (
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (xdict_header, xdict.as_str()),
-            ],
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
             html_body,
         )
             .into_response(),
+    };
+    // HeaderValue's string conversion rejects non-ASCII dictionary names.
+    // Preserve UTF-8 bytes and omit the optional header on invalid control bytes.
+    if let Ok(value) = header::HeaderValue::from_bytes(xdict.as_bytes()) {
+        response.headers_mut().insert("x-dictionary", value);
     }
+    response
+}
+
+#[derive(Deserialize)]
+struct SuggestParams {
+    prefix: String,
+    dict: Option<String>,
+}
+
+async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>) -> Response {
+    const LIMIT: usize = 40;
+    let mut words = if let Some(name) = q.dict {
+        let Some(source) = st.registry.get(&name) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "unknown dictionary"})),
+            )
+                .into_response();
+        };
+        source.dict.suggest(&q.prefix, LIMIT)
+    } else {
+        st.registry
+            .entries
+            .iter()
+            .flat_map(|source| source.dict.suggest(&q.prefix, LIMIT))
+            .collect::<Vec<_>>()
+    };
+    words.sort_unstable();
+    words.dedup();
+    words.truncate(LIMIT);
+    Json(json!({"words": words})).into_response()
 }
 
 async fn lookup(
@@ -282,7 +342,11 @@ async fn lookup(
     headers: HeaderMap,
 ) -> Response {
     if st.registry.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"no dictionaries loaded"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"no dictionaries loaded"})),
+        )
+            .into_response();
     }
     let word = match q.word {
         Some(w) if !w.trim().is_empty() => w,
@@ -305,7 +369,11 @@ async fn lookup_path(
     headers: HeaderMap,
 ) -> Response {
     if st.registry.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"no dictionaries loaded"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"no dictionaries loaded"})),
+        )
+            .into_response();
     }
     let format = parse_format(q.format.as_deref(), &headers);
     respond_definition(&st, &word, q.dict.as_deref(), format).await

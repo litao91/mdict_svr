@@ -1,0 +1,117 @@
+:root {
+  --ink: #153f36;
+  --accent: #17634f;
+  --muted: #62716a;
+  --line: #d9e0d9;
+  --serif: Georgia, "Times New Roman", serif;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--ink);
+  background: #f6f5ef;
+}
+* { box-sizing: border-box }
+body, p, h1, h2 { margin: 0 }
+h1, h2 { font: 500 2.65rem/1.12 var(--serif); letter-spacing: -.035em }
+h2 { font-size: 2rem; overflow-wrap: anywhere }
+p { color: var(--muted) }
+svg { width: 1.25rem; height: 1.25rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+input, button, select { font: inherit; color: inherit; border: none; background: none }
+button, select { cursor: pointer }
+button { display: flex; align-items: center; justify-content: center; gap: .55rem; padding: .65rem; font-size: .925rem; font-weight: 550; border-radius: 9px }
+button:hover { background: #e7eee6 }
+button:disabled { opacity: .6; cursor: wait }
+.primary { min-height: 3.25rem; padding-inline: 1.6rem; background: var(--accent); color: white; font-size: 1rem }
+.primary:hover { background: var(--ink) }
+:focus-visible, .field:focus-within { outline: 3px solid #94c6af; outline-offset: 2px }
+.field { display: flex; align-items: center; gap: .75rem; padding: 0 .3rem 0 1rem; color: var(--muted); background: white; border: 1px solid #bccbc3; border-radius: 9px }
+input { min-width: 0; width: 100%; height: 3.25rem; padding: 0; color: var(--ink) }
+input:focus-visible { outline: none }
+input::placeholder { color: #748079 }
+.brand { display: flex; align-items: center; gap: .55rem; font: bold 1.85rem var(--serif); letter-spacing: -.045em; color: var(--ink); text-decoration: none }
+.brand svg { width: 2.15rem; height: 2rem; stroke: var(--accent); stroke-width: 2 }
+
+/* Sign-in */
+.entrance { display: grid; place-items: center; min-height: 100svh; padding: 2rem }
+.login {
+  display: grid;
+  grid-template-columns: 43% 57%;
+  width: min(100%, 960px);
+  min-height: 550px;
+  overflow: hidden;
+  background: #fffefa;
+  border-radius: 22px;
+  box-shadow: 0 24px 65px -18px #203e3029, 0 2px 6px #203e300c;
+}
+.illustration { background: url(books.svg) center / contain no-repeat, linear-gradient(#103c37, #1b5549) }
+.panel { padding: 3rem clamp(2.5rem, 5vw, 5.2rem); align-self: center }
+.panel h1 { margin: 2.6rem 0 .7rem }
+.panel form { margin: 2rem 0 1.6rem }
+label { display: block; margin-bottom: .5rem; font-size: .9rem; font-weight: 600 }
+#reveal { padding: .7rem }
+#token[type=password] + button .slash { display: none }
+#message { color: #a13b28; margin-top: .6rem; font-size: .9rem }
+#message:empty, #status:empty { display: none }
+.panel .primary { margin-top: 1.2rem; width: 100% }
+.note { display: flex; gap: .45rem; align-items: center; font-size: .85rem }
+.note svg { width: 1.05rem }
+
+/* Dictionary */
+header, .library { width: min(100% - 3rem, 990px); margin: auto }
+header, .row { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
+header { height: 6rem }
+.library { padding-bottom: 4rem }
+.hero {
+  padding: 2.8rem;
+  color: #fffaf0;
+  border-radius: 20px;
+  background: url(books.svg) right 3rem top -2.5rem / 187px auto no-repeat, linear-gradient(110deg, #123f39, #1b5549);
+}
+.hero h1 { font-size: clamp(2.4rem, 5vw, 3.4rem) }
+#summary { margin-top: .4rem; color: #d2e4d9 }
+.hero form { display: flex; gap: .6rem; margin-top: 2rem; padding: .45rem; border-radius: 14px; background: white }
+.hero .field { flex: 1; min-width: 0; border: 0 }
+.hero .field:focus-within { outline-offset: -2px }
+select { width: 13rem; border-left: 1px solid var(--line); padding: .4rem 1rem; color: var(--ink); text-overflow: ellipsis }
+#status { margin-top: 2rem; text-align: center }
+#shelf, #result { margin-top: 2.5rem }
+#shelf h2 { font-size: 1.7rem }
+#list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: .9rem; margin-top: 1.25rem }
+#list button, #definition { border: 1px solid var(--line); border-radius: 12px; background: white }
+#list button { position: relative; padding: 1.2rem 1.5rem 1.2rem 2rem; align-items: start; flex-direction: column; gap: .25rem; overflow-wrap: anywhere; text-align: left }
+#list button::before { content: ""; position: absolute; left: .9rem; height: 58%; width: 4px; border-radius: 4px; background: #3a806f }
+#list button:nth-child(3n+2)::before { background: #cb774b }
+#list button:nth-child(3n)::before { background: #c6a656 }
+#list button:hover, #list button[aria-pressed=true] { border-color: var(--accent); background: #edf5ed }
+strong { font: 600 1.15rem/1.4 var(--serif) }
+small { color: var(--muted); font-size: .85rem; font-weight: 400 }
+#clear { flex: none }
+#sources { overflow-wrap: anywhere }
+#definition { margin-top: 1rem; padding: 1.6rem }
+iframe { border: 0; display: block; width: 100% }
+
+@media (max-width: 820px) {
+  .entrance { padding: 1.2rem }
+  .login { grid-template-columns: 38% 62%; min-height: 480px }
+  .panel { padding: 2.25rem }
+  .panel h1 { font-size: 2.2rem; margin-top: 1.8rem }
+  .hero { padding: 2rem; background-position: right 2.2rem top -2.7rem, center; background-size: 173px auto, auto }
+  select { width: 10rem; padding-left: .5rem }
+}
+@media (max-width: 680px) {
+  .login { display: block; max-width: 450px; border-radius: 16px }
+  .illustration { height: 152px; background-size: 176px auto, auto; background-position: center 56%, center }
+  .panel { padding: 1.8rem 1.5rem }
+  .panel h1 { margin: 1.4rem 0 .5rem; font-size: 2rem }
+  .panel form { margin: 1.4rem 0 1.2rem }
+  .brand { font-size: 1.6rem }
+  .brand svg { width: 1.8rem }
+  header, .library { width: calc(100% - 2rem) }
+  header { height: 4.75rem }
+  .hero { padding: 1.5rem 1rem 1rem; background: #123f39; border-radius: 15px }
+  .hero h1 { font-size: 2rem }
+  .hero form { margin-top: 1.3rem; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; background: none; padding: 0 }
+  .hero .field { grid-column: 1/-1 }
+  select { width: 100%; background: white; border: none; border-radius: 9px }
+  .hero .primary { min-height: 2.8rem; padding-inline: 1.2rem; background: #f2cb83; color: var(--ink) }
+  #shelf, #result { margin-top: 1.7rem }
+  #definition { padding: 1rem }
+}

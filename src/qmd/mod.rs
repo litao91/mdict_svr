@@ -416,22 +416,35 @@ impl Qmd {
         &self.mmap[start.min(self.mmap.len())..end.min(self.mmap.len())]
     }
 
-    /// Binary search for `norm_key`; on hit return `(first_slot, slot_count)`.
-    pub fn find(&self, norm_key: &[u8]) -> Option<(u64, u32)> {
-        let n = self.s.num_keys;
-        let (mut lo, mut hi) = (0u64, n);
+    // First key >= needle, or the end of the index.
+    fn lower_bound(&self, needle: &[u8]) -> u64 {
+        let (mut lo, mut hi) = (0, self.s.num_keys);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match self.key_bytes(mid).cmp(norm_key) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => {
-                    let (_, first_slot, _, slot_count) = self.key_index(mid);
-                    return Some((first_slot, slot_count));
-                }
+            if self.key_bytes(mid) < needle {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        None
+        lo
+    }
+
+    /// Binary search for `norm_key`; on hit return `(first_slot, slot_count)`.
+    pub fn find(&self, norm_key: &[u8]) -> Option<(u64, u32)> {
+        let i = self.lower_bound(norm_key);
+        if i == self.s.num_keys || self.key_bytes(i) != norm_key {
+            return None;
+        }
+        let (_, first_slot, _, slot_count) = self.key_index(i);
+        Some((first_slot, slot_count))
+    }
+
+    pub fn prefix_keys<'a>(&'a self, prefix: &'a [u8]) -> impl Iterator<Item = &'a str> {
+        (self.lower_bound(prefix)..self.s.num_keys)
+            .map(|i| self.key_bytes(i))
+            .take_while(move |key| key.starts_with(prefix))
+            .filter_map(|key| std::str::from_utf8(key).ok())
     }
 
     /// All records for `norm_key` as `(kind, bytes)`.
@@ -478,6 +491,10 @@ mod tests {
         let q = Qmd::open(&path).unwrap();
         assert_eq!(q.num_keys(), 2);
         assert!(!q.is_resource());
+        assert_eq!(q.prefix_keys(b"app").collect::<Vec<_>>(), ["apple"]);
+        assert_eq!(q.prefix_keys(b"b").collect::<Vec<_>>(), ["banana"]);
+        assert_eq!(q.prefix_keys(b"apples").next(), None);
+        assert_eq!(q.prefix_keys(b"z").next(), None);
         let apple = q.lookup(b"apple");
         assert_eq!(apple.len(), 2);
         assert_eq!(apple[0].1, b"<p>fruit</p>");

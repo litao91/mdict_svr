@@ -1,0 +1,185 @@
+use std::sync::Arc;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, Request},
+    response::Response,
+    Router,
+};
+use mdict_svr::{
+    auth::AuthStore,
+    lookup::Dict,
+    qmd::{Meta, QmdBuilder, KIND_HTML, KIND_RESOURCE},
+    server::{router, AppState, DictEntry, Registry},
+};
+use tower::ServiceExt;
+
+async fn call(app: &Router, method: &str, uri: &str, token: &str, cookie: &str) -> Response {
+    let mut req = Request::builder().uri(uri).method(method);
+    if !token.is_empty() {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if !cookie.is_empty() {
+        req = req.header(header::COOKIE, cookie);
+    }
+    app.clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn token_and_session_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("auth.db");
+    let auth = AuthStore::open(db.to_str().unwrap()).await.unwrap();
+    let (id, token) = auth.generate("reader").await.unwrap();
+    let (_, other) = auth.generate("other").await.unwrap();
+    assert_ne!(token, other);
+    drop(auth);
+
+    let build = |filename: &str, key, data, kind| {
+        let path = dir.path().join(filename);
+        let mut builder =
+            QmdBuilder::create(&path, kind == KIND_RESOURCE, Meta::default()).unwrap();
+        builder.add(key, data, kind).unwrap();
+        builder.finish().unwrap();
+        Arc::new(Dict::open(path).unwrap())
+    };
+    let entry = DictEntry {
+        name: "test".into(),
+        dict: build("test.qmd", "cat", b"<b>cat</b>", KIND_HTML),
+        res: Some(build("test.res.qmd", "cat.css", b"body{}", KIND_RESOURCE)),
+    };
+    let state = Arc::new(AppState {
+        auth: AuthStore::open(db.to_str().unwrap()).await.unwrap(),
+        registry: Arc::new(Registry::new(vec![entry])),
+    });
+    assert_eq!(
+        state.auth.list().await.unwrap()[0],
+        (id.clone(), "reader".into())
+    );
+    let app = router(state.clone());
+    assert_eq!(
+        call(&app, "GET", "/suggest?prefix=c", "", "")
+            .await
+            .status(),
+        401
+    );
+    let suggestions = call(&app, "GET", "/suggest?prefix=Ca&dict=test", &token, "").await;
+    assert_eq!(suggestions.status(), 200);
+    let bytes = to_bytes(suggestions.into_body(), 1024).await.unwrap();
+    assert_eq!(bytes, r#"{"words":["cat"]}"#);
+    let home = call(&app, "GET", "/", "", "").await;
+    assert_eq!(home.status(), 303);
+    assert_eq!(home.headers()[header::LOCATION], "/login");
+    assert_eq!(call(&app, "GET", "/login", "", "").await.status(), 200);
+    assert_eq!(call(&app, "GET", "/", &token, "").await.status(), 200);
+    assert_eq!(call(&app, "POST", "/register", "", "").await.status(), 401);
+    assert_eq!(
+        call(&app, "POST", "/session", "invalid", "").await.status(),
+        401
+    );
+    assert_eq!(call(&app, "DELETE", "/session", "", "").await.status(), 401);
+    let query = format!("/lookup?word=cat&token={token}");
+    assert_eq!(call(&app, "GET", &query, "", "").await.status(), 401);
+
+    for path in [
+        "/health",
+        "/dicts",
+        "/info",
+        "/lookup?word=cat",
+        "/word/cat?format=json",
+        "/res/test/cat.css",
+        "/cat.css",
+        "/_mdict/search.js",
+    ] {
+        for invalid in ["", "invalid"] {
+            let denied = call(&app, "GET", path, invalid, "").await;
+            assert_eq!(denied.status(), 401, "{path}");
+            assert_eq!(denied.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        }
+        assert_eq!(
+            call(&app, "GET", path, &token, "").await.status(),
+            200,
+            "{path}"
+        );
+    }
+
+    for logout in [true, false] {
+        let login = call(&app, "POST", "/session", &token, "").await;
+        assert_eq!(login.status(), 204);
+        let value = login.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(!value.contains(&token));
+        for flag in ["HttpOnly", "Secure", "SameSite=Strict"] {
+            assert!(value.contains(flag));
+        }
+        let cookie = value.split(';').next().unwrap();
+        assert_eq!(
+            call(&app, "GET", "/suggest?prefix=c", "", "")
+                .await
+                .status(),
+            401
+        );
+        let suggestions = call(&app, "GET", "/suggest?prefix=Ca&dict=test", &token, "").await;
+        assert_eq!(suggestions.status(), 200);
+        let bytes = to_bytes(suggestions.into_body(), 1024).await.unwrap();
+        assert_eq!(bytes, r#"{"words":["cat"]}"#);
+        let home = call(&app, "GET", "/", "", cookie).await;
+        assert_eq!(home.status(), 200);
+        assert_eq!(home.headers()[header::CACHE_CONTROL], "no-store");
+        let response = call(&app, "GET", "/cat.css", "", cookie).await;
+        assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), "body{}");
+        assert_eq!(
+            call(&app, "GET", "/dicts", "invalid", cookie)
+                .await
+                .status(),
+            401
+        );
+        if logout {
+            assert_eq!(
+                call(&app, "DELETE", "/session", "", cookie).await.status(),
+                204
+            );
+        } else {
+            state.auth.revoke(&id).await.unwrap();
+        }
+        assert_eq!(
+            call(&app, "GET", "/cat.css", "", cookie).await.status(),
+            401
+        );
+    }
+    assert_eq!(call(&app, "GET", "/dicts", &token, "").await.status(), 401);
+    assert_eq!(call(&app, "GET", "/dicts", &other, "").await.status(), 200);
+}
+
+#[tokio::test]
+async fn non_ascii_dictionary_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.qmd");
+    let mut builder = QmdBuilder::create(&path, false, Meta::default()).unwrap();
+    builder.add("cat", b"<b>cat</b>", KIND_HTML).unwrap();
+    builder.finish().unwrap();
+    let entry = DictEntry {
+        name: "英汉".into(),
+        dict: Arc::new(Dict::open(&path).unwrap()),
+        res: None,
+    };
+    let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let (_, token) = auth.generate("reader").await.unwrap();
+    let app = router(Arc::new(AppState {
+        auth,
+        registry: Arc::new(Registry::new(vec![entry])),
+    }));
+    for format in ["md", "html", "json"] {
+        let uri = format!("/lookup?word=cat&format={format}");
+        let result = call(&app, "GET", &uri, &token, "").await;
+        assert_eq!(result.status(), 200);
+        assert_eq!(
+            result.headers()["x-dictionary"].as_bytes(),
+            "英汉".as_bytes()
+        );
+    }
+}

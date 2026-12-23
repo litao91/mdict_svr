@@ -72,6 +72,18 @@ impl Dict {
             .collect()
     }
 
+    pub fn suggest(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let key = normalize_key(prefix, self.case_sensitive, false);
+        if key.is_empty() || self.is_resource {
+            return Vec::new();
+        }
+        self.qmd
+            .prefix_keys(key.as_bytes())
+            .take(limit)
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Look up a resource by path; returns its raw bytes.
     pub fn lookup_resource(&self, path: &str) -> Option<&[u8]> {
         let key = normalize_key(path, false, true);
