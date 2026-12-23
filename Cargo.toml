@@ -1,6 +1,6 @@
 [package]
 name = "mdict_svr"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Import MDict (.mdx/.mdd) dictionaries into a packed, mmap'd search index and serve lookups over HTTP as HTML or Markdown."
 license = "MIT"
@@ -46,6 +46,7 @@ html5ever = "0.39"
 markup5ever_rcdom = "0.39"
 pulldown-cmark = { version = "0.13", default-features = false }
 form_urlencoded = "1.2"
+percent-encoding = "2.3"
 
 # resource content types
 mime_guess = "2.0.5"

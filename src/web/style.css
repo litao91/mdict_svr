@@ -163,7 +163,30 @@ article { flex: 1; min-width: 0; background: white; padding: 26px 34px; overflow
 #result { font-size: var(--size) }
 .head { gap: 16px; flex-wrap: wrap }
 #headword { font-size: 1.88em; line-height: 1.25 }
-#ipa { font-size: 1.06em; color: var(--muted) }
+#ipa { font-size: 1.06em }
+#ipa:empty, #ipa:has(.pronunciation:empty), .illustrations:empty { display: none }
+.pronunciation { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); vertical-align: middle }
+.pronunciation button { height: 30px; min-width: 30px; max-width: 100% }
+.phonetics { margin-right: 4px; color: var(--accent) }
+.phonetics:hover { text-decoration: underline }
+.recording { gap: 4px; background: var(--tint); padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--accent) }
+.recording span:empty { display: none }
+.recording:hover:enabled { background: #cfe5fc }
+.pronunciation .playing { color: white; background: var(--accent) }
+.sense { display: flow-root }
+.sense + .sense { margin-top: 1.5em }
+.illustrations { float: right; display: grid; gap: 12px; width: min(33%, 190px); margin: 0 0 16px 24px }
+.illustrations button { background: white; height: auto; min-width: 0; border: 1px solid var(--line); padding: 6px; border-radius: 8px; cursor: zoom-in }
+.illustrations button:hover:enabled { border-color: var(--accent); background: white }
+.illustrations img { display: block; width: 100%; max-height: 200px; object-fit: contain }
+#lightbox { padding: 40px 16px 16px; background: white; border: none; border-radius: 12px; max-width: 94vw; max-height: 94dvh; cursor: zoom-out }
+#lightbox::backdrop { background: rgb(14 26 42 / 65%) }
+#lightbox img { display: block; width: min(680px, 84vw); max-height: 78dvh; object-fit: contain }
+#lightbox button { position: absolute; right: 4px; top: 4px }
+@media (max-width: 540px) {
+  .illustrations { float: none; width: 100%; margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)) }
+  .illustrations img { max-height: 152px }
+}
 #part:not(:empty) { font-size: .82em; margin-top: 12px; color: var(--accent); font-weight: 600 }
 #definition { margin-top: 17px; padding-bottom: 32px; line-height: 1.53; white-space: pre-wrap; cursor: pointer }
 #definition .bold { font-weight: 600 }

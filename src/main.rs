@@ -15,7 +15,7 @@ use mdict_svr::web::WebRoot;
 #[derive(Parser)]
 #[command(
     name = "mdict_svr",
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("MDICT_COMMIT"), ")"),
     about = "Import MDict (.mdx/.mdd) dictionaries into a packed index and serve lookups over HTTP"
 )]
 struct Cli {

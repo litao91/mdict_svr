@@ -58,6 +58,13 @@
     <button id="copy" hidden>Copy definition<svg viewBox="0 0 24 24"><path d="M8 10a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2ZM4 16a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 1"/></svg></button>
     <button id="logout">Sign out</button>
   </div>
+  <template id="speaker">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q7 7 0 14"/></svg>
+  </template>
+  <dialog id="lightbox" aria-label="Enlarged dictionary image">
+    <button autofocus aria-label="Close image"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    <img alt="">
+  </dialog>
   <div id="preview" hidden><div><strong></strong><span></span></div><p></p></div>
   <div id="notice" role="status"></div>
 </body>

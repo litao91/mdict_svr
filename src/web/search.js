@@ -124,27 +124,117 @@ function display(text) {
   article.scrollTop = 0;
 }
 
-// Compose only text nodes and local lookup links from the reader format.
+// Reader paths are relative to the resource store for their own dictionary.
+function resourceURL(section, item) {
+  const path = item.path.split('/').map(encodeURIComponent).join('/');
+  return '/res/' + encodeURIComponent(section.name) + '/' + path;
+}
+
+function playRecording(url, control) {
+  audio?.pause();
+  const clip = new Audio(url);
+  audio = clip;
+  control?.classList.add('playing');
+  const reset = () => control?.classList.remove('playing');
+  clip.onpause = clip.onended = reset;
+  clip.play().catch(() => {
+    reset();
+    if (audio === clip) notify('This recording is unavailable.');
+  });
+}
+
+function recordingLabel(section, item, index) {
+  const file = item.path.toLowerCase();
+  if (/(^|[/_])(uk|gb)([/_.]|$)/.test(file) || /^uk.*\.spx$/.test(file)) return 'UK';
+  if (/(^|[/_])us([/_.]|$)/.test(file) || section.name === 'CALD4' && file.endsWith('.spx')) return 'US';
+  if (item.label && item.label !== 'audio') return item.label;
+  return section.audio.length === 1 ? '' : String(index + 1);
+}
+
+function pronunciation(section) {
+  const group = document.createElement('span');
+  group.className = 'pronunciation';
+  const recordings = section.audio;
+  if (section.pronunciation) {
+    const ipa = document.createElement(recordings.length ? 'button' : 'span');
+    ipa.textContent = '/' + section.pronunciation + '/';
+    if (recordings.length) {
+      ipa.className = 'phonetics';
+      ipa.title = 'Play pronunciation';
+      ipa.onclick = () => playRecording(resourceURL(section, recordings[0]), ipa);
+    }
+    group.append(ipa);
+  }
+  for (const [index, item] of recordings.entries()) {
+    const label = recordingLabel(section, item, index);
+    const control = button(label, () => playRecording(resourceURL(section, item), control));
+    control.className = 'recording';
+    control.prepend(byId('speaker').content.cloneNode(true));
+    control.title = ['Play', label, 'pronunciation'].filter(Boolean).join(' ');
+    control.setAttribute('aria-label', control.title);
+    group.append(control);
+  }
+  return group;
+}
+
+const lightbox = byId('lightbox');
+lightbox.onclick = () => lightbox.close();
+lightbox.onclose = () => lightbox.querySelector('img').removeAttribute('src');
+
+function illustrations(section) {
+  const gallery = document.createElement('div');
+  gallery.className = 'illustrations';
+  for (const item of section.images) {
+    const image = new Image();
+    image.alt = item.label || current;
+    image.loading = 'lazy';
+    const open = document.createElement('button');
+    open.title = 'Enlarge image';
+    open.setAttribute('aria-label', 'Enlarge image of ' + image.alt);
+    open.append(image);
+    open.onclick = () => {
+      hidePreview();
+      const enlarged = lightbox.querySelector('img');
+      enlarged.src = image.src;
+      enlarged.alt = image.alt;
+      lightbox.showModal();
+    };
+    image.onerror = () => open.remove();
+    image.src = resourceURL(section, item);
+    gallery.append(open);
+  }
+  return gallery;
+}
+
+// Hover previews stay text-only and never request illustrations or audio.
 function renderReader(sections, parent) {
+  const full = parent === definition;
   const multi = sections.length > 1;
-  if (!multi && parent === definition) {
-    const {pronunciation, part} = sections[0];
-    byId('ipa').textContent = pronunciation ? '/' + pronunciation + '/' : '';
-    byId('part').textContent = part;
+  if (full && !multi) {
+    byId('ipa').replaceChildren(pronunciation(sections[0]));
+    byId('part').textContent = sections[0].part;
   }
   for (const section of sections) {
+    const body = document.createElement('div');
+    body.className = 'sense';
     if (multi) {
-      if (parent.firstChild) parent.append('\n\n');
+      if (!full && parent.firstChild) parent.append('\n\n');
       const label = document.createElement('strong');
       label.textContent = section.name;
-      parent.append(label, '\n');
-      if (section.pronunciation) parent.append('| ' + section.pronunciation + ' |  ');
-      if (section.part) parent.append(section.part);
-      if (section.part || section.pronunciation) parent.append('\n');
+      body.append(label, '\n');
+      if (full && (section.pronunciation || section.audio.length)) {
+        body.append(pronunciation(section));
+        if (section.part) body.append('  ');
+      } else if (section.pronunciation) {
+        body.append('/' + section.pronunciation + '/  ');
+      }
+      if (section.part) body.append(section.part);
+      if (section.part || section.pronunciation || full && section.audio.length) body.append('\n');
     }
+    if (full && section.images.length) body.append(illustrations(section));
     for (const run of section.runs) {
       if (!run.link && !run.italic && !run.bold) {
-        parent.append(run.text);
+        body.append(run.text);
         continue;
       }
       const span = document.createElement(run.link ? 'a' : 'span');
@@ -155,8 +245,9 @@ function renderReader(sections, parent) {
       if (run.italic) span.classList.add('italic');
       if (run.bold) span.classList.add('bold');
       span.textContent = run.text;
-      parent.append(span);
+      body.append(span);
     }
+    parent.append(body);
   }
 }
 
@@ -182,9 +273,7 @@ function renderOriginal(html) {
       if (url.pathname === '/lookup' && url.searchParams.has('word')) {
         follow(url.searchParams.get('word'));
       } else if (url.pathname.startsWith('/res/')) {
-        audio?.pause();
-        audio = new Audio(url.href);
-        audio.play().catch(() => notify('This recording is unavailable.'));
+        playRecording(url.href);
       } else if (url.hash) {
         doc.getElementById(url.hash.slice(1))?.scrollIntoView();
       }
@@ -213,7 +302,7 @@ async function lookup(label) {
   try {
     let data = await query('/lookup', {word: label, format: original ? 'json' : 'reader'}, signal);
     if (signal.aborted) return;
-    // Some dictionaries contain only media.
+    // Fall back to publisher HTML for entries the converter cannot represent.
     if (!original && !data.length) {
       data = await query('/lookup', {word: label, format: 'json'}, signal);
       if (signal.aborted) return;
@@ -350,7 +439,7 @@ document.addEventListener('pointerdown', event => {
 });
 
 document.onkeydown = event => {
-  if (event.isComposing) return;
+  if (event.isComposing || lightbox.open) return;
   const cmd = event.metaKey || event.ctrlKey;
   if (event.key === 'Escape') {
     const trigger = document.querySelector('[aria-expanded=true]');
@@ -375,7 +464,13 @@ byId('copy').onclick = async () => {
   closeMenus();
   const frame = definition.querySelector('iframe');
   try {
-    await navigator.clipboard.writeText(frame ? frame.contentDocument.body.innerText : definition.textContent);
+    const text = frame ? frame.contentDocument.body.innerText :
+      Array.from(definition.children, section => {
+        const copy = section.cloneNode(true);
+        copy.querySelectorAll('.recording').forEach(button => button.remove());
+        return copy.textContent;
+      }).join('\n\n');
+    await navigator.clipboard.writeText(text);
     notify('Definition copied');
   } catch {
     notify('Could not copy the definition.');
@@ -424,13 +519,13 @@ function wordAt(x, y) {
 }
 
 definition.onclick = event => {
-  if (!getSelection().isCollapsed) return;
+  if (event.target.closest('button') || !getSelection().isCollapsed) return;
   event.preventDefault();
   follow(event.target.closest('a')?.dataset.word || wordAt(event.clientX, event.clientY));
 };
 definition.onpointermove = event => {
   hidePreview();
-  if (!hover || event.buttons || event.pointerType === 'touch') return;
+  if (!hover || event.target.closest('button') || event.buttons || event.pointerType === 'touch') return;
   const {clientX: x, clientY: y} = event;
   dwellTimer = setTimeout(async () => {
     const label = wordAt(x, y);

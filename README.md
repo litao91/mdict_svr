@@ -35,7 +35,11 @@ on a hit. Duplicate headwords are supported via `slot_count`.
 
 ```bash
 cargo build --release
+./target/release/mdict_svr --version
 ```
+
+`--version` and `-V` print the package version and the full Git commit ID
+recorded at build time. Builds without Git metadata show `unknown` for the ID.
 
 ## Import
 
@@ -114,8 +118,14 @@ arrow keys to browse matches and Enter for an exact lookup. Click any word
 in the definition to follow it, or use the blue return arrow to go back.
 Escape clears the search and shows recent entries from this page.
 
+Click an illustration to enlarge it. When recordings are available, click
+the phonetic spelling to hear the first recording or use the speaker buttons
+to choose a pronunciation. The reader loads media from the entry's own
+`.res.qmd` file. For Speex recordings such as CALD4, install FFmpeg on the
+server or pass `--ffmpeg /path/to/ffmpeg`.
+
 The sliders menu lets you enable **Hover lookup** in the reading pane, copy a
-definition, switch to **Original entry** for images and audio, or sign out.
+definition, switch to the publisher's **Original entry**, or sign out.
 Your dictionary and hover preferences stay in this browser. Sign out to end
 the browser session.
 Sessions expire after 12 hours. To serve the dictionary on your network, run

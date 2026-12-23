@@ -290,3 +290,56 @@ async fn remote_browser_sessions_follow_the_login_origin() {
         assert_eq!(call(&app, "GET", "/health", "", cookie).await.status(), 401);
     }
 }
+
+#[tokio::test]
+async fn reader_returns_attached_images_and_audio_including_media_only_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = |file: &str, resource: bool, rows: &[(&str, &[u8])]| {
+        let path = dir.path().join(file);
+        let mut qmd = QmdBuilder::create(&path, resource, Meta::default()).unwrap();
+        for &(key, bytes) in rows {
+            qmd.add(key, bytes, if resource { KIND_RESOURCE } else { KIND_HTML })
+                .unwrap();
+        }
+        qmd.finish().unwrap();
+        Arc::new(Dict::open(&path).unwrap())
+    };
+    let entry = DictEntry {
+        name: "English UK".into(),
+        dict: store("words.qmd", false, &[("pear", br#"<img src="/media/thumb/pear.jpg" alt="Pear"><img src="missing.jpg"><a href="sound://pear.mp3">UK</a>"#)]),
+        res: Some(store("words.res.qmd", true, &[
+            ("media/fullsize/pear.jpg", b"image"),
+            ("media/thumb/pear.jpg", b"thumb"),
+            ("pear.mp3", b"audio"),
+        ])),
+    };
+    let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let (_, token) = auth.generate("reader").await.unwrap();
+    let app = router(Arc::new(AppState::new(
+        Arc::new(Registry::new(vec![entry])),
+        auth,
+        None,
+        None,
+    )));
+    let response = call(&app, "GET", "/lookup?word=pear&format=reader", &token, "").await;
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let sections: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(sections[0]["runs"], serde_json::json!([]));
+    assert_eq!(
+        sections[0]["images"],
+        serde_json::json!([{"path":"media/fullsize/pear.jpg","label":"Pear"}])
+    );
+    assert_eq!(
+        sections[0]["audio"],
+        serde_json::json!([{"path":"pear.mp3","label":"UK"}])
+    );
+    for path in [
+        "/res/English%20UK/media/fullsize/pear.jpg",
+        "/res/English%20UK/pear.mp3",
+    ] {
+        assert_eq!(call(&app, "GET", path, "", "").await.status(), 401);
+        assert_eq!(call(&app, "GET", path, &token, "").await.status(), 200);
+    }
+}

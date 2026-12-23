@@ -406,12 +406,16 @@ async fn respond_definition(
         }))
         .into_response(),
         Format::Reader => {
+            let registry = Arc::clone(&st.registry);
             let word = word.to_owned();
             tokio::task::spawn_blocking(move || {
                 let entries = matches
                     .into_iter()
-                    .map(|(name, html)| reader::section(&word, name, &html_to_markdown(&html)))
-                    .filter(|section| !section.runs.is_empty())
+                    .filter_map(|(name, html)| {
+                        let resources = registry.get(&name)?.res.as_deref();
+                        reader::section(&word, name, &html_to_markdown(&html))
+                            .with_resources(resources)
+                    })
                     .collect::<Vec<_>>();
                 Json(entries).into_response()
             })

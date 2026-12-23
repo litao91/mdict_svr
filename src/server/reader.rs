@@ -1,14 +1,87 @@
-//! Text-only reader view matching mdict_client's entry renderer. Keep offsets on
+//! Styled text and dictionary resources for the web reader. Keep offsets on
 //! the Rust side so the browser never has to translate UTF-8 indices to UTF-16.
+use crate::lookup::Dict;
+use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::Serialize;
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct Section {
     name: String,
     pronunciation: String,
     part: String,
-    pub(super) runs: Vec<Run>,
+    runs: Vec<Run>,
+    images: Vec<Media>,
+    audio: Vec<Media>,
+}
+
+#[derive(Serialize)]
+struct Media {
+    path: String,
+    label: String,
+}
+
+impl Section {
+    // Publishers can reference missing files. Only offer media that belongs
+    // to this dictionary and exists in its attached resource store.
+    pub(super) fn with_resources(mut self, resources: Option<&Dict>) -> Option<Self> {
+        let available = |item: &Media| {
+            resources
+                .and_then(|r| r.lookup_resource(&item.path))
+                .is_some()
+        };
+        // Oxford hides its full-size image in the publisher markup. Prefer the original when this store provides both.
+        if let Some(store) = resources {
+            for image in &mut self.images {
+                if image.path.contains("/thumb/") {
+                    let full = image.path.replacen("/thumb/", "/fullsize/", 1);
+                    if store.lookup_resource(&full).is_some() {
+                        image.path = full;
+                    }
+                }
+            }
+        }
+        self.images.retain(available);
+        self.audio.retain(available);
+        if self.runs.is_empty() && self.images.is_empty() && self.audio.is_empty() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    fn add_media(&mut self, mut item: Media, image: bool) {
+        let raw = item.path.split(['#', '?']).next().unwrap_or_default();
+        let Ok(decoded) = percent_decode_str(raw).decode_utf8() else {
+            return;
+        };
+        let path = decoded.replace('\\', "/");
+        let path = if let Some(rest) = path.strip_prefix("/res/") {
+            let Some(relative) = rest
+                .strip_prefix(&self.name)
+                .and_then(|p| p.strip_prefix('/'))
+            else {
+                return;
+            };
+            relative
+        } else {
+            path.as_str()
+        };
+        if path.contains(':') || path.starts_with("//") || path.split('/').any(|part| part == "..")
+        {
+            return;
+        }
+        let path = path.trim_start_matches('/').trim_start_matches("./");
+        let list = if image {
+            &mut self.images
+        } else {
+            &mut self.audio
+        };
+        if !path.is_empty() && !list.iter().any(|m| m.path == path) {
+            item.path = path.to_owned();
+            list.push(item);
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -28,7 +101,7 @@ fn lookup_word(url: &str) -> Option<String> {
 
 pub(super) fn section(word: &str, name: String, md: &str) -> Section {
     // Some HTML exporters indent the whole entry as a Markdown code block.
-    // Keep paragraphs, omit navigation controls and unplayable media.
+    // Keep paragraphs and media, and omit publisher navigation controls.
     let cleaned = md
         .lines()
         .map(str::trim_start)
@@ -53,8 +126,16 @@ pub(super) fn section(word: &str, name: String, md: &str) -> Section {
         .replace("BrE BrE//", "BrE /")
         .replace("NAmE NAmE//", "NAmE /");
 
-    let mut runs = parse(&cleaned);
+    let mut section = Section {
+        name,
+        ..Section::default()
+    };
+    let mut runs = parse(&cleaned, &mut section);
     let text = runs.iter().map(|r| r.text.as_str()).collect::<String>();
+    // Spaces between removed media links don't constitute a text entry.
+    if text.trim().is_empty() || (!section.audio.is_empty() && text.trim() == word) {
+        return section;
+    }
     let mut pronunciation = String::new();
     let mut part = String::new();
     let mut rest = text.trim_start();
@@ -167,37 +248,64 @@ pub(super) fn section(word: &str, name: String, md: &str) -> Section {
         }
     }
     runs.retain(|r| !r.text.is_empty());
-    Section {
-        name,
-        pronunciation,
-        part,
-        runs,
-    }
+    section.pronunciation = pronunciation;
+    section.part = part;
+    section.runs = runs;
+    section
 }
 
-fn parse(md: &str) -> Vec<Run> {
+fn read_media(path: String, events: &mut Parser<'_>, end: TagEnd) -> Media {
+    let mut label = String::new();
+    for event in events {
+        match event {
+            Event::End(tag) if tag == end => break,
+            Event::Text(text) | Event::Code(text) => label.push_str(&text),
+            _ => {}
+        }
+    }
+    Media { path, label }
+}
+
+fn parse(md: &str, section: &mut Section) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut pending = String::new();
     let mut bold = 0u32;
     let mut italic = 0u32;
     let mut link = None;
-    let mut media = false;
-    let mut image = false;
-    for event in Parser::new(md) {
+    let mut events = Parser::new(md);
+    while let Some(event) = events.next() {
         match event {
-            Event::Start(Tag::Image { .. }) => image = true,
-            Event::End(TagEnd::Image) => image = false,
-            _ if image => {}
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let item = read_media(dest_url.into_string(), &mut events, TagEnd::Image);
+                section.add_media(item, true);
+            }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                media = dest_url.starts_with("/res/")
-                    && [".wav", ".mp3", ".ogg", ".m4a", ".spx"]
-                        .iter()
-                        .any(|ext| dest_url.ends_with(ext));
-
-                link = lookup_word(&dest_url);
+                let path = dest_url.split(['?', '#']).next().unwrap_or_default();
+                let ext = path
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase());
+                if matches!(
+                    ext.as_deref(),
+                    Some(
+                        "wav"
+                            | "mp3"
+                            | "ogg"
+                            | "m4a"
+                            | "spx"
+                            | "wma"
+                            | "amr"
+                            | "mid"
+                            | "opus"
+                            | "flac"
+                    )
+                ) {
+                    let item = read_media(dest_url.into_string(), &mut events, TagEnd::Link);
+                    section.add_media(item, false);
+                } else {
+                    link = lookup_word(&dest_url);
+                }
             }
             Event::End(TagEnd::Link) => {
-                media = false;
                 link = None;
             }
             Event::Start(Tag::Strong | Tag::Heading { .. }) => bold += 1,
@@ -208,7 +316,7 @@ fn parse(md: &str) -> Vec<Run> {
             }
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic -= 1,
-            Event::Text(t) | Event::Code(t) if !media => {
+            Event::Text(t) | Event::Code(t) => {
                 if !pending.is_empty() {
                     runs.push(Run {
                         text: std::mem::take(&mut pending),
@@ -242,6 +350,19 @@ fn parse(md: &str) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collects_only_local_images_and_pronunciations() {
+        let entry = section("pear", "English UK".into(),
+            "![pear](pic/pear%20tree.jpg) ![duplicate](/pic/pear%20tree.jpg) ![other](https://example.org/a.png) ![skip](/res/other/a.png)\n\n[audio](/res/English%20UK/uk/pear.spx) [pear](pear.MP3) [skip](../a.mp3)");
+        assert_eq!(entry.images.len(), 1);
+        assert_eq!(entry.images[0].path, "pic/pear tree.jpg");
+        assert_eq!(entry.images[0].label, "pear");
+        assert_eq!(entry.audio.len(), 2);
+        assert_eq!(entry.audio[0].path, "uk/pear.spx");
+        assert_eq!(entry.audio[1].label, "pear");
+        assert!(entry.runs.is_empty());
+    }
 
     #[test]
     fn separates_metadata_and_preserves_styled_lookup_targets() {

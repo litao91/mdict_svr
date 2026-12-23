@@ -601,6 +601,8 @@ line breaks. A non-null `link` is a word to look up in the selected dictionary.
   "name": "English",
   "pronunciation": "pɛə",
   "part": "noun",
+  "images": [{"path": "pictures/pear.jpg", "label": "pear"}],
+  "audio": [{"path": "uk/pear.mp3", "label": "audio"}],
   "runs": [
     {"text": "a ", "bold": false, "italic": false, "link": null},
     {"text": "fruit", "bold": true, "italic": false, "link": "fruit"}
@@ -608,7 +610,11 @@ line breaks. A non-null `link` is a word to look up in the selected dictionary.
 }]
 ```
 
-A media-only entry can yield an empty array. Use `format=json` for its original HTML.
+Each section lists available illustrations in `images` and recordings in
+`audio`. Fetch each from `/res/{name}/{path}` with the same credentials as
+the lookup. Encode the dictionary name and each path component separately.
+Media-only entries may have an empty `runs` array. The original publisher
+HTML is available with `format=json`.
 
 ### JSON (`format=json`)
 
@@ -687,7 +693,11 @@ All errors are `application/json`.
 
 ```
 mdict_svr <COMMAND>
+mdict_svr --version
 ```
+
+`--version` (or `-V`) prints `mdict_svr <version> (<commit>)` and exits.
+The commit is the full Git ID at build time, or `unknown` if unavailable.
 
 ### `token`
 
