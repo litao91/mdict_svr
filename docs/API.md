@@ -17,6 +17,7 @@ the exact request/response shapes, status codes, headers, and error bodies.
   - [`GET /suggest`](#get-suggest)
   - [`GET /res/{dict}/{path}`](#get-resdictpath)
   - [`GET /{path}` (asset fallback)](#get-path-asset-fallback)
+  - [Web interfaces](#web-interfaces)
   - [How definition URLs are made to work](#how-definition-urls-are-made-to-work)
 - [Output formats](#output-formats)
 - [Multi-dictionary resolution](#multi-dictionary-resolution)
@@ -59,7 +60,7 @@ HTTPS and requests without an origin retain the `Secure` cookie named
 
 | Request | Behavior |
 | --- | --- |
-| `GET /` | Search page. Redirects to `/login` with `303` if there is no valid session or authorization header. |
+| `GET /` | Search page. Without a session or authorization header, redirects to `/login` with `303`, preserving only the `word` and `dict` parameters. |
 | `GET /login` | Public sign-in page. Its stylesheet, illustration and sign-in script are public. |
 | `POST /session` | Requires a bearer token. Returns `204` with a new 12-hour `HttpOnly`, `SameSite=Strict` cookie. |
 | `DELETE /session` | Requires a valid session cookie. Invalidates the browser session and clears its cookie. Returns `204`. The CLI token remains valid. |
@@ -466,24 +467,26 @@ the browser requests from this origin.
 curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/media/english/thumb/f/fru/fruit/fruit.jpg'
 ```
 
-### The web UI routes (only with `--web`)
+### Web interfaces
 
-The server normally serves the Fluent reader at `/`. With `--web <DIR>` it
-serves the Svelte application at the same origin. Both require a token or a
-session cookie.
+The default Fluent reader and the alternate interface are Svelte single-page
+apps. The default shell loads the public sign-in module and loads the reader
+module only after authentication. With `--web <DIR>`, the sign-in page opens
+the alternate app from `<DIR>` once a session is established.
 
 | Route | Response | Caching |
 | --- | --- | --- |
 | `GET /` and `GET /index.html` | the app shell | `Cache-Control: no-store` |
-| `GET /assets/{path}` | hashed build output from `<DIR>/assets/` | `Cache-Control: no-store` |
+| `GET /_mdict/search.js` | protected Fluent reader module | `Cache-Control: no-store` |
+| `GET /assets/{path}` | hashed build output from `<DIR>/assets/` with `--web` | `Cache-Control: no-store` |
 
-**The app keeps all of its state in the query string** (`/?word=apple&dict=OALD9`)
-and has no path-based client routes of its own. That is deliberate: definitions
-reference assets at arbitrary root paths (`/media/english/thumb/…/fruit.jpg`,
-`/txbapple.jpg`), so a client route like `/word/{word}` in the browser would be
-ambiguous with them.
+Both apps use query parameters for shareable lookups, such as
+`/?word=apple&dict=OALD9`. In Fluent, omitting `dict` on a shared lookup
+searches all dictionaries. The browser history restores prior entries
+without reloading. This leaves root-relative paths such as `/txbapple.jpg`
+available for dictionary assets.
 
-**Asset shadowing.** A dictionary could in principle store a resource literally
+**Asset shadowing with `--web`.** A dictionary could in principle store a resource literally
 keyed `index.html` or under `assets/`. Both handlers therefore fall through to the
 [asset fallback](#get-path-asset-fallback) when the file is not present in
 `<DIR>`, so a stored asset wins over a 404 and route priority ceases to matter.
@@ -491,7 +494,7 @@ Paths are joined with a component-wise check (`..`, `.`, absolute paths and
 percent-decoded traversal are all rejected) and the result is canonicalized and
 required to stay inside `<DIR>`.
 
-**Opening a raw definition in a browser.** When `--web` is set, a request to
+**Opening a definition in a browser.** An authenticated request to
 `/word/{word}` or `/lookup` that carries `Sec-Fetch-Dest: document` (a real
 top-level navigation — `curl`, `fetch()` and XHR never send it) and no explicit
 `format` parameter answers `302` to `/?word=…&dict=…`. Programmatic clients see no
@@ -778,7 +781,7 @@ mdict_svr serve --db <NAME=PATH|PATH|DIR> [--db ...] [--res <NAME=PATH|PATH|DIR>
 | `--db <spec>` | yes (repeatable) | A dictionary. `NAME=PATH`, a bare `PATH` to a `.qmd` (name = file stem), **or a directory** (scanned recursively for `*.qmd`). |
 | `--res <spec>` | no (repeatable) | A resource store. `NAME=PATH` attaches to dictionary `NAME`; a bare `PATH` attaches to the sole dictionary (ambiguous with several → error); a directory is scanned for `*.res.qmd`. |
 | `--ffmpeg <PATH>` | no | ffmpeg binary used to decode audio no browser can play (Ogg-Speex `.spx`). Defaults to `$MDICT_FFMPEG`, then `ffmpeg` on `PATH`; without any of them those files stay download-only. |
-| `--web <DIR>` | no | Serve a built web UI (the `web/dist` output of the Svelte frontend) from the same origin. The directory must contain `index.html` or `serve` exits with an error. Omit it to use the built-in Fluent reader. |
+| `--web <DIR>` | no | Serve a built web UI (the `web/dist` output of the Svelte frontend) from the same origin. The directory must contain `index.html` or `serve` exits with an error. Omit it to use the built-in Fluent Svelte app. |
 | `--auth-db <PATH>` | no | Turso token database, default `mdict-auth.db`. The server requires at least one active token at startup. |
 | `--addr <ADDR>` | no | Bind address, default `127.0.0.1:8080`. |
 

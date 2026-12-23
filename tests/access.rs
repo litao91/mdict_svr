@@ -79,6 +79,34 @@ async fn token_and_session_access() {
     assert_eq!(home.headers()[header::LOCATION], "/login");
     assert_eq!(call(&app, "GET", "/login", "", "").await.status(), 200);
     assert_eq!(call(&app, "GET", "/", &token, "").await.status(), 200);
+    let shared = call(
+        &app,
+        "GET",
+        "/?word=ice%20cream&dict=test&token=ignored&next=ignored",
+        "",
+        "",
+    )
+    .await;
+    assert_eq!(
+        shared.headers()[header::LOCATION],
+        "/login?word=ice+cream&dict=test"
+    );
+    let shell = call(&app, "GET", "/index.html?word=cat", &token, "").await;
+    let shell = to_bytes(shell.into_body(), 4096).await.unwrap();
+    assert!(std::str::from_utf8(&shell)
+        .unwrap()
+        .contains("/_mdict/login.js"));
+    for path in ["/lookup?word=cat&dict=test", "/word/cat?dict=test"] {
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("sec-fetch-dest", "document")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 302);
+        assert_eq!(response.headers()[header::LOCATION], "/?word=cat&dict=test");
+        assert_eq!(call(&app, "GET", path, &token, "").await.status(), 200);
+    }
     assert_eq!(call(&app, "POST", "/register", "", "").await.status(), 401);
     assert_eq!(
         call(&app, "POST", "/session", "invalid", "").await.status(),

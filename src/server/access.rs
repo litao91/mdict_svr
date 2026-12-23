@@ -51,7 +51,14 @@ pub(super) fn public_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/login",
-            get(async || page(include_str!("../web/login.html"))),
+            get(async |State(st): State<Arc<AppState>>| {
+                let shell = include_str!("../web/index.html");
+                if st.web.is_some() {
+                    page(shell.replace("<body>", "<body data-external>"))
+                } else {
+                    page(shell)
+                }
+            }),
         )
         .route("/session", post(login).delete(logout))
         .route(
@@ -59,7 +66,7 @@ pub(super) fn public_routes() -> Router<Arc<AppState>> {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("../web/login.js"),
+                    include_str!("../web/dist/login.js"),
                 )
             }),
         )
@@ -150,7 +157,19 @@ pub(super) async fn require_access(
             if matches!(request.uri().path(), "/" | "/index.html")
                 && !headers.contains_key(header::AUTHORIZATION) =>
         {
-            Redirect::to("/login").into_response()
+            // Preserve a shared lookup through sign-in. Never forward tokens
+            // or arbitrary redirect targets from the incoming query.
+            let query = request.uri().query().unwrap_or_default();
+            let params = form_urlencoded::parse(query.as_bytes())
+                .filter(|(key, _)| matches!(key.as_ref(), "word" | "dict"));
+            let query = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(params)
+                .finish();
+            if query.is_empty() {
+                Redirect::to("/login").into_response()
+            } else {
+                Redirect::to(&format!("/login?{query}")).into_response()
+            }
         }
         Ok(false) => unauthorized(),
         Err(err) => unavailable(err),

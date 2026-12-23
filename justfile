@@ -107,7 +107,15 @@ web-install:
 web-dev:
     cd web && {{npm}} run dev
 
-# Production build into web/dist (what serve --web hands out)
+# Run the built-in Fluent reader with live updates and the same API proxy
+fluent-dev:
+    cd web && {{npm}} run dev:fluent
+
+# Regenerate just the Svelte modules embedded by Cargo
+fluent-build:
+    cd web && {{npm}} run build:fluent
+
+# Production builds for both the embedded reader and web/dist
 web-build:
     cd web && {{npm}} run build
 
@@ -130,7 +138,7 @@ web-perf:
 # ── everything ──────────────────────────────────────────────────────────────
 
 # Build the binary and the frontend bundle
-all: build web-build
+all: web-build build
 
 # Every check: Rust tests, frontend unit tests, type check
 verify: test web-test web-check

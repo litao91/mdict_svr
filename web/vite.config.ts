@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { defineConfig, type Plugin } from 'vitest/config'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 
@@ -45,16 +46,33 @@ function api_proxy(): Plugin {
             },
             redirect: 'manual',
           })
+          if (server.config.mode === 'fluent' && (shell || target.pathname === '/login') && upstream.ok) {
+            const template = await readFile(new URL('../src/web/index.html', import.meta.url), 'utf8')
+            const html = template.replace('/_mdict/login.js', '/src/fluent/main.ts')
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+            res.end(await server.transformIndexHtml(url, html))
+            return
+          }
           if (shell && upstream.ok) return next()
           if (shell && upstream.status === 401) {
-            res.writeHead(303, { location: '/login' })
+            const query = new URLSearchParams()
+            for (const key of ['word', 'dict']) {
+              const value = target.searchParams.get(key)
+              if (value) query.set(key, value)
+            }
+            res.writeHead(303, { location: query.size ? '/login?' + query : '/login' })
             return res.end()
           }
           res.statusCode = upstream.status
           upstream.headers.forEach((value, key) => {
             if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(key)) res.setHeader(key, value)
           })
-          res.end(Buffer.from(await upstream.arrayBuffer()))
+          if (target.pathname === '/login' && upstream.ok) {
+            // After login the alternate UI needs its own Vite HTML shell.
+            res.end((await upstream.text()).replace('<body>', '<body data-external>'))
+          } else {
+            res.end(Buffer.from(await upstream.arrayBuffer()))
+          }
         } catch (err) {
           res.statusCode = 502
           res.setHeader('content-type', 'application/json')

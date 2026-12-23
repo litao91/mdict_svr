@@ -5,7 +5,8 @@ an HTTP API. This Rust server imports `.mdx` entries and `.mdd` resources into
 read-only `.qmd` files. One server can search several dictionaries and serve
 their illustrations and pronunciation recordings.
 
-The built-in web reader works on desktop and mobile. The
+The built-in Fluent reader is a Svelte 5 single-page app for desktop and
+mobile. The
 [native Windows and macOS client](https://github.com/litao91/mdict_client)
 uses the same API. Both require a token issued on the server. There is no
 registration page.
@@ -17,8 +18,9 @@ registration page.
 ## Quick start
 
 You need Rust with Cargo and your own dictionary files. The built-in reader
-ships in the server binary. Node.js is only needed for the
-[optional Svelte interface](#optional-svelte-interface).
+ships in the server binary. Node.js is only needed to rebuild the
+[Fluent reader](#develop-the-fluent-reader) or build the
+[alternate interface](#alternate-interface).
 
 Run these Bash commands from the repository root. The `PATH` change applies
 to the current shell. In a new terminal, repeat the `export` line or use
@@ -60,6 +62,11 @@ For the native client, enter `http://127.0.0.1:8080` as the endpoint, paste the
 token, and select **Connect**.
 
 ## Use the web reader
+
+Fluent keeps the selected word and dictionary in the URL, for example
+`/?word=apple&dict=OALD9`. Bookmark or share that URL to open the same
+entry after sign-in. Browser Back and Forward move between lookups without
+reloading the page. Leave out `dict` to search all dictionaries.
 
 - Select a dictionary or **All** and type a word. Use the arrow keys to browse
   suggestions or press **Enter** to look up exactly what you typed.
@@ -220,9 +227,9 @@ A missing or invalid token returns `401` on the API. A missing word or unknown
 dictionary returns `404` on lookup. See the [API reference](docs/API.md) for
 response examples, content negotiation, and multi-dictionary queries.
 
-## Optional Svelte interface
+## Alternate interface
 
-The [Svelte frontend](web/) adds light and dark themes, a command palette,
+The [alternate Svelte app](web/src/App.svelte) adds light and dark themes, a command palette,
 find-in-entry, pronunciation speed controls, and starred words with Anki,
 CSV, and JSON export. To serve it at `/`, install Node.js and npm, then run
 these commands from the repository root.
@@ -237,21 +244,47 @@ to the embedded reader.
 
 ## Development
 
+### Develop the Fluent reader
+
+The [Fluent components](web/src/fluent/) share the Svelte and Vite toolchain
+with the alternate app. Run the Rust server on port 8080, then start Vite
+from another terminal.
+
+```bash
+cd web
+npm ci --replace-registry-host=always
+npm run dev:fluent
+```
+
+Open [http://localhost:5173/](http://localhost:5173/). Both development
+servers use `MDICT_API` to override the default backend URL
+`http://127.0.0.1:8080`. Use `npm run dev` for the alternate interface.
+
+After editing Fluent, regenerate the two JavaScript modules in
+`src/web/dist/` and include them with the source changes. Cargo embeds
+these files, the HTML shell, icon, and stylesheet in the binary. Run the
+following commands from the repository root.
+
+```bash
+(cd web && npm run build:fluent)
+cargo build --release --locked
+```
+
+`npm run build` in `web/` builds both interfaces. Only the alternate app
+needs the `--web web/dist` flag at runtime.
+
+### Tests
+
 ```bash
 cargo test --locked
 # After installing the optional web dependencies
 (cd web && npm test && npm run check)
 ```
 
-For frontend development, `cd web && npm run dev` starts Vite on port 5173
-and proxies API requests to port 8080. Set `MDICT_API` to change the upstream
-URL.
-
-The browser and performance suites expect the dictionaries named in
-[the browser test](web/scripts/verify-browser.mjs). With those files in
-`./data` and the Svelte build in `web/dist`, run `just serve-verify` from
-the repository root to attach the Sound recordings and enable FFmpeg.
-Run the checks in a second terminal.
+Run the [Fluent browser test](web/scripts/verify-fluent.mjs) against the
+default server with CALD4, OALD9, and their resource files. It checks
+sign-in, shared links, history, media controls and sign-out on desktop
+and mobile. In a second terminal, run the following commands.
 
 ```bash
 cd web
@@ -260,9 +293,13 @@ export BASE=http://127.0.0.1:8080
 read -rs -p 'Test token: ' MDICT_TOKEN
 echo
 export MDICT_TOKEN
-npm run test:browser
-npm run perf
+npm run test:fluent
 ```
+
+For the [alternate browser suite](web/scripts/verify-browser.mjs), start
+`just serve-verify` from the repository root with the required dictionaries
+and `web/dist` in place. Run `npm run test:browser` or `npm run perf` from
+`web/` with the same environment variables.
 
 ## Format support
 

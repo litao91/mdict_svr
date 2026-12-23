@@ -6,10 +6,13 @@
   "description": "Web UI for mdict_svr: browse MDict dictionaries with working pronunciation audio and in-app cross-references.",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "dev:fluent": "vite --mode fluent",
+    "build": "npm run build:fluent && vite build",
+    "build:fluent": "vite build --config vite.fluent.config.ts",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:fluent": "node scripts/verify-fluent.mjs",
     "test:browser": "node scripts/verify-browser.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "perf": "node scripts/perf.mjs"

@@ -128,7 +128,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("web/search.js"),
+                    include_str!("web/dist/search.js"),
                 )
             }),
         )
@@ -143,16 +143,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Always registered: with no `--ffmpeg` it answers 501, which is how
         // the UI learns there is nothing to convert with.
         .route("/transcode/{*path}", get(transcode));
-    // Only with `--web`. The SPA holds its state in the query string and has no
-    // path routes, so these three cannot collide with the dictionary asset paths
-    // the fallback below serves.
+    // Both SPAs keep navigation in the query string, leaving other paths
+    // available for dictionary resources.
     let router = if state.web.is_some() {
         router
             .route("/", get(crate::web::index))
             .route("/index.html", get(crate::web::index))
             .route("/assets/{*path}", get(crate::web::asset))
     } else {
-        router.route("/", get(async || access::page(include_str!("web/index.html"))))
+        let index = get(async || access::page(include_str!("web/index.html")));
+        router.route("/", index.clone()).route("/index.html", index)
     };
     router
         .fallback(fallback_resource)
@@ -261,7 +261,7 @@ fn encode_query_value(s: &str) -> String {
     out
 }
 
-/// With `--web`, a person opening `/word/apple` or `/lookup?word=apple` in a
+/// A person opening `/word/apple` or `/lookup?word=apple` in a
 /// browser wants the UI, not a dump of publisher markup with no stylesheet. Send
 /// them into the SPA, which fetches the same endpoint itself.
 fn redirect_to_ui(word: &str, dict: Option<&str>) -> Response {
@@ -521,7 +521,7 @@ async fn lookup(
                 .into_response()
         }
     };
-    if st.web.is_some() && q.format.is_none() && is_browser_navigation(&headers) {
+    if q.format.is_none() && is_browser_navigation(&headers) {
         return redirect_to_ui(&word, q.dict.as_deref());
     }
     let format = parse_format(q.format.as_deref(), &headers);
@@ -542,7 +542,7 @@ async fn lookup_path(
         )
             .into_response();
     }
-    if st.web.is_some() && q.format.is_none() && is_browser_navigation(&headers) {
+    if q.format.is_none() && is_browser_navigation(&headers) {
         return redirect_to_ui(&word, q.dict.as_deref());
     }
     let format = parse_format(q.format.as_deref(), &headers);
