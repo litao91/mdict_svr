@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dictionary</title>
+  <link rel="icon" href="/_mdict/books.svg">
+  <link rel="stylesheet" href="/_mdict/style.css">
+  <script defer src="/_mdict/search.js"></script>
+</head>
+<body class="reader">
+  <header>
+    <div class="brand"><img alt="" src="/_mdict/books.svg">Dictionary</div>
+    <div class="divider"></div>
+    <button id="back" title="Back" aria-label="Back" disabled><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+    <button id="next" title="Forward" aria-label="Forward" disabled><svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    <button id="smaller" title="Decrease text size" aria-label="Decrease text size">A</button>
+    <button id="larger" title="Increase text size" aria-label="Increase text size">A</button>
+    <div class="divider"></div>
+    <button id="options" title="Options" aria-label="Options" aria-controls="settings" aria-expanded="false">
+      <svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z"/></svg>
+    </button>
+    <form id="search" role="search" class="field">
+      <svg viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6"/></svg>
+      <input id="word" aria-label="Search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="Search" autofocus>
+      <button type="button" id="return" aria-label="Return to search" title="Return to search" hidden><svg viewBox="0 0 24 24"><path d="M20 18v-4q0-6-6-6H4m5-5L4 8l5 5"/></svg></button>
+      <button type="button" id="clear" aria-label="Clear search" title="Clear search" hidden><svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </form>
+  </header>
+  <nav aria-label="Dictionaries">
+    <div id="sources"></div>
+    <button id="more" title="All dictionaries" aria-label="All dictionaries" aria-controls="catalog" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M5 6l6 6-6 6m8-12 6 6-6 6"/></svg></button>
+  </nav>
+  <main>
+    <aside aria-label="Suggested words">
+      <div id="recent" hidden>Recent Searches</div>
+      <div id="words"></div>
+    </aside>
+    <article tabindex="0" aria-label="Dictionary entry">
+      <div id="empty">
+        <svg viewBox="0 0 24 24"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4Q16 3 12 6v15M5 8l4 1m-4 3 4 1"/></svg>
+        <h1>Look up a word</h1>
+        Search for a word or phrase above.
+      </div>
+      <div id="status" role="status"></div>
+      <section id="result" hidden>
+        <div class="head"><h1 id="headword"></h1><span id="ipa"></span></div>
+        <div id="part"></div>
+        <div id="definition"></div>
+      </section>
+    </article>
+  </main>
+  <div id="catalog" class="menu" hidden></div>
+  <div id="settings" class="menu" hidden>
+    <button id="hover" aria-pressed="false">Hover lookup</button>
+    <button id="original" aria-pressed="false">Original entry</button>
+    <hr>
+    <button id="copy" hidden>Copy definition<svg viewBox="0 0 24 24"><path d="M8 10a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2ZM4 16a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 1"/></svg></button>
+    <button id="logout">Sign out</button>
+  </div>
+  <div id="preview" hidden><div><strong></strong><span></span></div><p></p></div>
+  <div id="notice" role="status"></div>
+</body>
+</html>

@@ -1,6 +1,7 @@
 //! mdict_svr library: read MDict (.mdx/.mdd) files, pack them into a
 //! search-efficient mmap'd container (`qmd`), look words up, and serve them.
 
+pub mod auth;
 pub mod build;
 pub mod error;
 pub mod lookup;

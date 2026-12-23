@@ -13,6 +13,7 @@
  * legible in both themes. Screenshots land in /tmp/shots.
  */
 import { chromium } from 'playwright'
+import { signIn } from './session.mjs'
 import { mkdirSync } from 'node:fs'
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8396'
@@ -37,6 +38,7 @@ const browser = await chromium.launch({
 })
 const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
 
+await signIn(page.context(), BASE)
 const page_errors = []
 const failed_requests = []
 const media_responses = []
@@ -774,6 +776,7 @@ await wait_entry('OALD9')
 // ── 19. phone-width layout ────────────────────────────────────────────────
 {
   const phone = await browser.newPage({ viewport: { width: 420, height: 860 } })
+  await signIn(phone.context(), BASE)
   await phone.goto(`${BASE}/?word=apple&dict=OALD9`, { waitUntil: 'domcontentloaded' })
   await phone.waitForSelector('.entry', { timeout: 25000 })
   await phone.waitForTimeout(1200)
@@ -816,7 +819,7 @@ await wait_entry('OALD9')
   await page.waitForTimeout(400)
   const names_before = await rows.locator('.side-link__label').allTextContents()
   // Derived, not a literal: the count is however many stores are in `./data`.
-  const loaded = await fetch(`${BASE}/dicts`).then((r) => r.json())
+  const loaded = await page.request.get(`${BASE}/dicts`).then((r) => r.json())
   check('the sidebar lists every dictionary in order',
     names_before.length === loaded.dictionaries.length,
     `${names_before.length} rows, ${loaded.dictionaries.length} loaded`)
@@ -960,6 +963,7 @@ await wait_entry('OALD9')
   await carried.close()
 
   const blank = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+  await signIn(blank, BASE)
   const p4 = await blank.newPage()
   await p4.goto(`${BASE}/?word=hand`, { waitUntil: 'domcontentloaded' })
   await p4.waitForSelector('.entry', { timeout: 25000 })
@@ -974,6 +978,7 @@ await wait_entry('OALD9')
 // ── 22. the reading loop's round trips ─────────────────────────────────────
 {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+  await signIn(ctx, BASE)
   const p = await ctx.newPage()
   const lookups = []
   p.on('request', (r) => {

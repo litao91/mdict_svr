@@ -29,7 +29,6 @@ use crate::server::{gather_html, serve_resource, AppState};
 /// forever; the shell must not be, or a rebuild is invisible without a hard
 /// refresh.
 const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
-const CACHE_NO_CACHE: &str = "no-cache";
 
 /// A directory of built frontend assets, canonicalized once at startup so the
 /// per-request containment check compares against a stable root.
@@ -98,7 +97,7 @@ pub async fn index(
         Some(bytes) => {
             let html = String::from_utf8_lossy(&bytes);
             let html = inject_boot_payload(&st, &html, query.get("word"), query.get("dict"));
-            respond(html.into_bytes(), "text/html; charset=utf-8", CACHE_NO_CACHE)
+            crate::server::access::page(html)
         }
         None => serve_resource(&st, None, uri.path()).await,
     }

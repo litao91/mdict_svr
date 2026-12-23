@@ -10,6 +10,7 @@
  * interactions that follow it.
  */
 import { chromium } from 'playwright'
+import { signIn } from './session.mjs'
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8396'
 const LATENCY = Number(process.env.LATENCY ?? 100)
@@ -24,6 +25,7 @@ const browser = await chromium.launch()
 /** A fresh page on the emulated connection. */
 async function throttled_page() {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+  await signIn(ctx, BASE)
   const page = await ctx.newPage()
   const cdp = await ctx.newCDPSession(page)
   await cdp.send('Network.enable')

@@ -21,6 +21,9 @@ use tokio::sync::Mutex;
 use crate::lookup::Dict;
 use crate::md::{decode_record, html_to_markdown};
 
+pub(crate) mod access;
+mod reader;
+
 /// One loaded dictionary plus its optional resource store.
 pub struct DictEntry {
     pub name: String,
@@ -56,8 +59,8 @@ impl Registry {
 /// Shared server state.
 pub struct AppState {
     pub registry: Arc<Registry>,
-    /// Built web UI to serve alongside the API (`serve --web`). `None` leaves
-    /// routing exactly as it was: `/` falls through to the resource lookup.
+    pub auth: crate::auth::AuthStore,
+    /// Optional Svelte build served in place of the embedded Fluent reader.
     pub web: Option<crate::web::WebRoot>,
     /// External decoder behind `/transcode`, for codecs no browser can play
     /// (Ogg-Speex `.spx`). `None` makes the route answer 501 and the UI keeps
@@ -78,11 +81,13 @@ pub struct AppState {
 impl AppState {
     pub fn new(
         registry: Arc<Registry>,
+        auth: crate::auth::AuthStore,
         web: Option<crate::web::WebRoot>,
         ffmpeg: Option<PathBuf>,
     ) -> Self {
         Self {
             registry,
+            auth,
             web,
             ffmpeg,
             transcode_cache: Mutex::new(HashMap::new()),
@@ -118,6 +123,15 @@ fn except_list(pairs: &[(String, String)]) -> Vec<String> {
 
 pub fn router(state: Arc<AppState>) -> Router {
     let router = Router::new()
+        .route(
+            "/_mdict/search.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("web/search.js"),
+                )
+            }),
+        )
         .route("/health", get(health))
         .route("/info", get(info))
         .route("/dicts", get(dicts))
@@ -138,11 +152,17 @@ pub fn router(state: Arc<AppState>) -> Router {
             .route("/index.html", get(crate::web::index))
             .route("/assets/{*path}", get(crate::web::asset))
     } else {
-        router
+        router.route("/", get(async || access::page(include_str!("web/index.html"))))
     };
     router
         .fallback(fallback_resource)
         .layer(middleware::from_fn_with_state(Arc::clone(&state), compress))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            access::require_access,
+        ))
+        .merge(access::public_routes())
+        .layer(middleware::map_response(access::response_headers))
         .with_state(state)
 }
 
@@ -184,17 +204,19 @@ async fn info(State(st): State<Arc<AppState>>) -> Response {
 pub enum Format {
     Html,
     Markdown,
+    Reader,
     Json,
 }
 
 /// Decide the output format from the `format` param, falling back to `Accept`.
-/// `format` accepts `html`, `md`/`markdown`, or `json`; the `Accept` header is
+/// `format` accepts `html`, `md`/`markdown`, `reader`, or `json`; the `Accept` header is
 /// only honored for Markdown and JSON (HTML is the default).
 fn parse_format(fmt: Option<&str>, headers: &HeaderMap) -> Format {
     if let Some(f) = fmt {
         let f = f.trim().to_ascii_lowercase();
         return match f.as_str() {
             "md" | "markdown" | "text/markdown" | "text/x-markdown" => Format::Markdown,
+            "reader" => Format::Reader,
             "json" | "application/json" => Format::Json,
             _ => Format::Html,
         };
@@ -350,7 +372,6 @@ async fn respond_definition(
 
     let names: Vec<&str> = matches.iter().map(|(n, _)| n.as_str()).collect();
     let xdict = names.join(",");
-    let xdict_header = header::HeaderName::from_static("x-dictionary");
     // With `except` the client splits the body by section, so always wrap.
     let multi = matches.len() > 1 || !except.is_empty();
 
@@ -359,7 +380,7 @@ async fn respond_definition(
     // src="txbapple.jpg") resolve at the origin root regardless of whether the
     // page was served from /lookup or /word/<w>; the fallback route then serves
     // them from the resource store.
-    let html_body = {
+    let html_body = || {
         let inner = if multi {
             matches
                 .iter()
@@ -376,17 +397,27 @@ async fn respond_definition(
         format!("<base href=\"/\">\n{inner}")
     };
 
-    match format {
-        Format::Json => (
-            [(xdict_header, xdict.as_str())],
-            Json(json!({
-                "word": word,
-                "format": "html",
-                "dictionaries": names,
-                "html": html_body,
-            })),
-        )
-            .into_response(),
+    let response = match format {
+        Format::Json => Json(json!({
+            "word": word,
+            "format": "html",
+            "dictionaries": names,
+            "html": html_body(),
+        }))
+        .into_response(),
+        Format::Reader => {
+            let word = word.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let entries = matches
+                    .into_iter()
+                    .map(|(name, html)| reader::section(&word, name, &html_to_markdown(&html)))
+                    .filter(|section| !section.runs.is_empty())
+                    .collect::<Vec<_>>();
+                Json(entries).into_response()
+            })
+            .await
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
         Format::Markdown => {
             // Convert each dictionary's HTML off the async worker, then combine.
             // Conversions are cached: the stores are immutable, and hover
@@ -440,23 +471,27 @@ async fn respond_definition(
                 mds.into_iter().next().unwrap_or_default()
             };
             (
-                [
-                    (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
-                    (xdict_header, xdict.as_str()),
-                ],
+                [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
                 body,
             )
                 .into_response()
         }
         Format::Html => (
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (xdict_header, xdict.as_str()),
-            ],
-            html_body,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            html_body(),
         )
             .into_response(),
+    };
+    with_dictionary_header(response, &xdict)
+}
+
+fn with_dictionary_header(mut response: Response, xdict: &str) -> Response {
+    // HeaderValue's string conversion rejects non-ASCII dictionary names.
+    // Preserve UTF-8 bytes and omit the optional header on invalid control bytes.
+    if let Ok(value) = header::HeaderValue::from_bytes(xdict.as_bytes()) {
+        response.headers_mut().insert("x-dictionary", value);
     }
+    response
 }
 
 async fn lookup(
@@ -466,7 +501,11 @@ async fn lookup(
     headers: HeaderMap,
 ) -> Response {
     if st.registry.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"no dictionaries loaded"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"no dictionaries loaded"})),
+        )
+            .into_response();
     }
     let word = match q.word {
         Some(w) if !w.trim().is_empty() => w,
@@ -493,7 +532,11 @@ async fn lookup_path(
     headers: HeaderMap,
 ) -> Response {
     if st.registry.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"no dictionaries loaded"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"no dictionaries loaded"})),
+        )
+            .into_response();
     }
     if st.web.is_some() && q.format.is_none() && is_browser_navigation(&headers) {
         return redirect_to_ui(&word, q.dict.as_deref());
@@ -535,6 +578,12 @@ async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>
     if st.registry.is_empty() {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"no dictionaries loaded"}))).into_response();
     }
+    // The desktop and Fluent readers use prefix and expect up to 40 words.
+    let default_limit = if q.prefix.is_some() && q.q.is_none() && q.word.is_none() {
+        40
+    } else {
+        DEFAULT_SUGGEST_LIMIT
+    };
     let partial = q
         .q
         .or(q.word)
@@ -543,7 +592,7 @@ async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>
     // A missing param and an empty one both mean "no input"; return the
     // alphabetically first headwords rather than an error, which is friendlier
     // for an as-you-type UI that starts from "".
-    let limit = q.limit.map(|l| l.clamp(1, MAX_SUGGEST_LIMIT)).unwrap_or(DEFAULT_SUGGEST_LIMIT);
+    let limit = q.limit.map(|l| l.clamp(1, MAX_SUGGEST_LIMIT)).unwrap_or(default_limit);
 
     let entries: Vec<&DictEntry> = match q.dict.as_deref() {
         Some(name) => match st.registry.get(name) {
@@ -624,24 +673,16 @@ async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>
         }
     }
 
-    (
-        [(
-            header::HeaderName::from_static("x-dictionary"),
-            entries
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
-        )],
-        Json(json!({
-            "query": partial,
-            "count": out.len(),
-            "mode": mode,
-            "fuzzy": fuzzy_only,
-            "suggestions": out,
-        })),
-    )
-        .into_response()
+    let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(",");
+    let response = Json(json!({
+        "query": partial,
+        "count": out.len(),
+        "mode": mode,
+        "fuzzy": fuzzy_only,
+        "suggestions": out,
+        "words": out,
+    })).into_response();
+    with_dictionary_header(response, &names)
 }
 
 /// Run one whole-index search mode over the named dictionaries and merge the
@@ -1163,6 +1204,7 @@ mod tests {
         let h = HeaderMap::new();
         assert_eq!(parse_format(Some("json"), &h), Format::Json);
         assert_eq!(parse_format(Some("JSON"), &h), Format::Json);
+        assert_eq!(parse_format(Some("reader"), &h), Format::Reader);
         assert_eq!(parse_format(Some("md"), &h), Format::Markdown);
         assert_eq!(parse_format(Some("html"), &h), Format::Html);
         assert_eq!(parse_format(Some("nonsense"), &h), Format::Html);
@@ -1175,6 +1217,7 @@ mod tests {
         h.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
         assert_eq!(parse_format(None, &h), Format::Json);
         // An explicit param wins over the Accept header.
+        assert_eq!(parse_format(Some("reader"), &h), Format::Reader);
         assert_eq!(parse_format(Some("md"), &h), Format::Markdown);
         // A browser's wildcard Accept stays HTML.
         let mut h2 = HeaderMap::new();

@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
+use mdict_svr::auth::AuthStore;
 use mdict_svr::build;
 use mdict_svr::lookup::Dict;
 use mdict_svr::md::{decode_record, html_to_markdown};
@@ -24,6 +25,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage access to the dictionary page and API
+    Token {
+        /// Local Turso database shared with serve
+        #[arg(long, default_value = "mdict-auth.db", global = true)]
+        auth_db: String,
+        #[command(subcommand)]
+        action: TokenAction,
+    },
     /// Import a .mdx (and optional .mdd resources) into packed .qmd database(s)
     Import {
         /// Source: a .mdx file, or a directory to scan recursively for every
@@ -56,6 +65,9 @@ enum Command {
     },
     /// Serve lookups over HTTP (one or more dictionaries)
     Serve {
+        /// Local Turso database created by token generate
+        #[arg(long, default_value = "mdict-auth.db")]
+        auth_db: String,
         /// Dictionary to serve: `NAME=PATH`, a `PATH` to a .qmd (name defaults to
         /// the file stem), or a `PATH` to a directory (recursively serves every
         /// *.qmd under it; X.qmd is a dictionary, X.res.qmd its resources).
@@ -87,9 +99,24 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum TokenAction {
+    /// Print a new token once to stdout
+    Generate {
+        /// Optional label for identifying this token later
+        #[arg(long, default_value = "")]
+        name: String,
+    },
+    /// List active token IDs and labels
+    List,
+    /// Invalidate a token and its browser sessions
+    Revoke { id: String },
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
@@ -99,6 +126,23 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
+        Command::Token { auth_db, action } => {
+            let store = AuthStore::open(&auth_db).await?;
+            match action {
+                TokenAction::Generate { name } => {
+                    let (id, token) = store.generate(&name).await?;
+                    eprintln!("Created token {id}. Save it now. It cannot be displayed again.");
+                    println!("{token}");
+                }
+                TokenAction::List => {
+                    for (id, name) in store.list().await? {
+                        println!("{id}\t{name}");
+                    }
+                }
+                TokenAction::Revoke { id } => store.revoke(&id).await?,
+            }
+            Ok(())
+        }
         Command::Import {
             mdx,
             mdd,
@@ -106,7 +150,9 @@ async fn main() -> Result<()> {
             res_out,
         } => cmd_import(mdx, mdd, out, res_out).await,
         Command::Lookup { word, db, format } => cmd_lookup(word, db, format),
-        Command::Serve { db, res, addr, web, ffmpeg } => cmd_serve(db, res, addr, web, ffmpeg).await,
+        Command::Serve { db, res, addr, web, ffmpeg, auth_db } => {
+            cmd_serve(db, res, addr, web, ffmpeg, auth_db).await
+        }
         Command::Info { db } => cmd_info(db),
     }
 }
@@ -119,7 +165,9 @@ async fn cmd_import(
 ) -> Result<()> {
     if mdx.is_dir() {
         if mdd.is_some() || res_out.is_some() {
-            bail!("--mdd/--res-out are for single-file import; omit them when --mdx is a directory");
+            bail!(
+                "--mdd/--res-out are for single-file import; omit them when --mdx is a directory"
+            );
         }
         let outdir = out.unwrap_or_else(|| mdx.clone());
         return import_dir(&mdx, &outdir).await;
@@ -327,7 +375,11 @@ fn cmd_lookup(word: String, db: PathBuf, format: String) -> Result<()> {
         format.trim().to_ascii_lowercase().as_str(),
         "md" | "markdown" | "text/markdown"
     );
-    let out = if markdown { html_to_markdown(&html) } else { html };
+    let out = if markdown {
+        html_to_markdown(&html)
+    } else {
+        html
+    };
     println!("{out}");
     Ok(())
 }
@@ -472,6 +524,7 @@ async fn cmd_serve(
     addr: String,
     web: Option<PathBuf>,
     ffmpeg: Option<PathBuf>,
+    auth_db: String,
 ) -> Result<()> {
     // Validate up front so a typo'd path fails before the dictionaries load.
     let web = match &web {
@@ -577,7 +630,11 @@ async fn cmd_serve(
         };
         match target {
             Some(t) => {
-                println!("attached resources to {:?} from {}", t.name, rs.path.display());
+                println!(
+                    "attached resources to {:?} from {}",
+                    t.name,
+                    rs.path.display()
+                );
                 t.res = Some(res_dict);
             }
             None => match (&rs.dict, rs.explicit) {
@@ -586,7 +643,10 @@ async fn cmd_serve(
                     rs.path.display()
                 ),
                 (Some(name), true) => {
-                    bail!("--res {name} matches no loaded dictionary ({})", rs.path.display())
+                    bail!(
+                        "--res {name} matches no loaded dictionary ({})",
+                        rs.path.display()
+                    )
                 }
                 (Some(_), false) => tracing::warn!(
                     "resource store {} matches no loaded dictionary; skipped",
@@ -597,10 +657,16 @@ async fn cmd_serve(
     }
 
     let total = entries.len();
+    let auth = AuthStore::open(&auth_db).await?;
+    if auth.list().await?.is_empty() {
+        bail!(
+            "no access tokens in {auth_db}. Run mdict_svr token generate --auth-db {auth_db} first"
+        );
+    }
     if let Some(root) = &web {
         println!("serving web UI from {}", root.dir().display());
     }
-    let state = Arc::new(AppState::new(Arc::new(Registry::new(entries)), web, ffmpeg));
+    let state = Arc::new(AppState::new(Arc::new(Registry::new(entries)), auth, web, ffmpeg));
     let app = router(state);
 
     let listener = tokio::net::TcpListener::bind(&addr)

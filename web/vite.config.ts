@@ -11,7 +11,7 @@ const API = process.env.MDICT_API ?? 'http://127.0.0.1:8080'
  * the four API routes would 404 every asset in dev and silently diverge from
  * production, where the SPA and the API share an origin.
  */
-const OWNED = /^\/(?:src|@|node_modules|assets|index\.html)(?:[/?]|$)/
+const OWNED = /^\/(?:src|@vite|@id|@fs|node_modules|assets)(?:[/?]|$)/
 
 /**
  * Vite's `server.proxy` needs a known path prefix per entry, and there is no
@@ -23,17 +23,34 @@ function api_proxy(): Plugin {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const url = req.url ?? '/'
-        if (OWNED.test(url) || (req.method ?? 'GET').toUpperCase() !== 'GET') return next()
+        if (OWNED.test(url)) return next()
+        const target = new URL(url, API)
+        if (target.origin !== new URL(API).origin) return next()
+        const login = target.pathname === '/session'
+        if (!login && req.method !== 'GET') return next()
+        const shell = target.pathname === '/' || target.pathname === '/index.html'
+        const cookie = req.headers.cookie?.split(/; */).find(c => c.startsWith('__Host-mdict='))
         try {
-          const upstream = await fetch(new URL(url, API), {
+          // Vite renders the dev shell only after the API validates the session.
+          const upstream = await fetch(shell ? new URL('/health', API) : target, {
+            method: req.method,
             // Never forward Sec-Fetch-Dest: the server 302s a "document"
             // navigation into the SPA, which would bounce the dev proxy.
-            headers: { accept: '*/*' },
+            headers: {
+              accept: '*/*',
+              ...(cookie && { cookie }),
+              ...(login && req.headers.authorization && { authorization: req.headers.authorization }),
+            },
             redirect: 'manual',
           })
+          if (shell && upstream.ok) return next()
+          if (shell && upstream.status === 401) {
+            res.writeHead(303, { location: '/login' })
+            return res.end()
+          }
           res.statusCode = upstream.status
           upstream.headers.forEach((value, key) => {
-            if (key.toLowerCase() !== 'content-encoding') res.setHeader(key, value)
+            if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(key)) res.setHeader(key, value)
           })
           res.end(Buffer.from(await upstream.arrayBuffer()))
         } catch (err) {

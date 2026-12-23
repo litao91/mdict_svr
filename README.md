@@ -2,7 +2,7 @@
 
 Import [MDict](https://en.wikipedia.org/wiki/MDict) dictionaries (`.mdx` words,
 `.mdd` resources) into a packed, memory-mapped, binary-searchable index, then
-serve word lookups over HTTP as **HTML** or **Markdown**.
+serve a **token-protected dictionary page** and an HTTP API with HTML, Markdown and JSON output.
 
 Written in Rust, async with **tokio** + **axum**. The MDX/MDD reader is
 implemented from scratch (MDict v1.x and v2.0: UTF-16LE/UTF-8/GB18030 keys,
@@ -66,6 +66,26 @@ mdict_svr lookup apple --db dict.qmd --format html
 mdict_svr lookup apple --db dict.qmd --format md
 ```
 
+## Grant access
+
+Generate a token before starting the server. Only the CLI can issue tokens.
+There is no registration or HTTP token management endpoint.
+
+```bash
+mdict_svr token generate --name laptop
+mdict_svr token list
+```
+
+Save the token when it appears. The optional name and token ID let you identify
+it later. To revoke access, run `mdict_svr token revoke <ID>` with the ID from
+`token list`. Revoking a token invalidates its browser sessions too.
+
+The CLI and server share an embedded Turso database, `mdict-auth.db` in the
+working directory. Use the same `--auth-db /absolute/path/auth.db` for both if
+you run them from different directories. Keep the database and its sidecar files
+in a private directory on local storage. No cloud credentials are needed.
+Dictionary data stays in the read-only `.qmd` files. Offline commands are unchanged.
+
 ## Serve
 
 Serve one or more dictionaries. Each `--db` is `NAME=PATH`, a bare `PATH` to a
@@ -88,12 +108,30 @@ mdict_svr serve \
     --addr 127.0.0.1:8080
 ```
 
+Open [the dictionary page](http://127.0.0.1:8080/) and paste the token.
+Choose a dictionary tab or **All**, then type a word to see matches. Use the
+arrow keys to browse matches and Enter for an exact lookup. Click any word
+in the definition to follow it, or use the blue return arrow to go back.
+Escape clears the search and shows recent entries from this page.
+
+The sliders menu lets you enable **Hover lookup** in the reading pane, copy a
+definition, switch to **Original entry** for images and audio, or sign out.
+Your dictionary and hover preferences stay in this browser. Sign out to end
+the browser session.
+Sessions expire after 12 hours. Before allowing remote access, put the server
+behind an HTTPS reverse proxy. The browser uses a `Secure` cookie.
+
 ### HTTP API
+
+Send `Authorization: Bearer <token>` on every API request, including health
+checks and resources. The examples use the shell variable `TOKEN`. To enter a
+saved token in Bash, run `read -rs -p 'Access token: ' TOKEN`. Tokens in URLs
+are ignored.
 
 | Method & path                             | Description                                                       |
 | ----------------------------------------- | ----------------------------------------------------------------- |
-| `GET /lookup?word=<w>&dict=<name>&format=html\|md\|json` | Definition of `<w>`. `dict` optional; `format` defaults to `html`. |
-| `GET /word/<w>?dict=<name>&format=html\|md\|json`        | Same, word in the path.                                    |
+| `GET /lookup?word=<w>&dict=<name>&format=html\|md\|json\|reader` | Definition of `<w>`. `dict` optional; `format` defaults to `html`. |
+| `GET /word/<w>?dict=<name>&format=html\|md\|json\|reader`        | Same, word in the path.                                    |
 | `GET /suggest?q=<partial>&dict=<name>&limit=<n>` | Headwords that start with `<partial>` (as-you-type autocomplete); JSON. |
 | `GET /res/<dict>/<path>`                  | A resource from that dictionary's `.mdd` (correct `Content-Type`)  |
 | `GET /<path>`                             | Asset fallback: serves a root-relative resource referenced by a definition |
@@ -124,27 +162,33 @@ Either way the responding dictionary name(s) are in the `X-Dictionary` response
 header. `format` may also be implied by `Accept: text/markdown` or
 `Accept: application/json`. Markdown is produced by converting the stored HTML at
 query time (in a blocking task), so the database keeps a single source of truth.
+`format=reader` returns [styled text sections](docs/API.md#reader-formatreader) for the web reader.
 `format=json` wraps the same HTML in a JSON envelope
 (`{"word","format","dictionaries","html"}`) for programmatic clients. A missing
 word returns `404` JSON; an unknown `dict` returns `404` JSON.
 
 ```bash
-curl 'http://127.0.0.1:8080/dicts'
-curl 'http://127.0.0.1:8080/lookup?word=apple&format=md'          # search all
-curl 'http://127.0.0.1:8080/lookup?word=apple&format=json'        # JSON envelope
-curl 'http://127.0.0.1:8080/lookup?word=apple&dict=oxford'        # one dict, HTML
-curl 'http://127.0.0.1:8080/suggest?q=app&limit=10'               # autocomplete
-curl -i 'http://127.0.0.1:8080/lookup?word=zzz'                   # 404 JSON
-curl 'http://127.0.0.1:8080/res/oxford/xiaoxuesheng.css'          # a resource
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/dicts'
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup?word=apple&format=md'          # search all
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup?word=apple&format=json'        # JSON envelope
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup?word=apple&dict=oxford'        # one dict, HTML
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/suggest?q=app&limit=10'               # autocomplete
+curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/lookup?word=zzz'                   # 404 JSON
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/res/oxford/xiaoxuesheng.css'          # a resource
 ```
 
 `/suggest` returns JSON `{ "query", "count", "suggestions": [headword, …] }`,
 scanning the byte-sorted key index (binary search to the prefix range, then a
 short walk) so cost is independent of record size. It searches all dictionaries
-by default (deduped, sorted), or one with `dict=`; `limit` defaults to 20 and is
-capped at 100. An empty `q` returns the alphabetically first headwords.
+by default, or one with `dict=`. The result also includes the same list under
+`words` for the desktop and Fluent readers. The default limit is 20 for `q`
+and 40 for `prefix`, with a maximum of 100. An empty `q` returns the alphabetically first headwords.
 
-## Web UI
+## Optional Svelte web UI
+
+By default the server serves the embedded Fluent reader at `/`. Pass
+`--web web/dist` to use the Svelte interface instead. Both modes use the
+same token login and protected API.
 
 `web/` is a Svelte 5 + Vite frontend for the API above: per-dictionary tabs,
 pronunciation audio that plays in place, cross-references that navigate without a
@@ -181,11 +225,15 @@ critical path without opening on a wait.
 
 ```bash
 cd web
-npm install
+npm ci --replace-registry-host=always
 npm run dev          # http://127.0.0.1:5173, proxies everything else to :8080
 npm run build        # → web/dist
 npm test             # vitest + jsdom unit tests
 npm run check        # svelte-check
+# Run the browser and performance suites with a token from the test server.
+read -rs -p 'Test token: ' MDICT_TOKEN
+export MDICT_TOKEN
+export BASE=http://127.0.0.1:8080
 npm run test:browser # headless-Chromium pass; needs a running `serve --web`
 npm run perf         # the same, over an emulated connection, as a waterfall
 ```
@@ -199,10 +247,9 @@ mdict_svr serve --db ./data --web web/dist --addr 127.0.0.1:8080
 (`just serve-web` passes the bundled `ffmpeg-static` binary; a system ffmpeg on
 `PATH` is picked up automatically and enables Speex conversion.)
 
-`--web` adds exactly three routes — `/`, `/index.html` (the shell, `no-cache`) and
-`/assets/*` (hashed output, immutable) — and both fall through to the asset
-fallback when the file is not in the build directory, so a dictionary asset
-literally keyed `index.html` or under `assets/` still resolves. The app keeps its
+With `--web`, the server returns the Svelte shell at `/` and `/index.html`
+and serves its build output at `/assets/*`. Missing files fall through to
+dictionary resources. Authenticated responses use `Cache-Control: no-store`. The app keeps its
 state in the query string (`/?word=apple&dict=OALD9`) precisely so it cannot
 collide with dictionary asset paths. With `--web` set, opening `/word/apple` or
 `/lookup?word=apple` in a real browser (`Sec-Fetch-Dest: document`) redirects
@@ -218,7 +265,8 @@ cd web && npm test  # frontend: sanitizer, URL rewriting, colours, API outcomes
 The Rust suite covers RIPEMD128 known-answer vectors, the index cipher
 round-trip, zlib/stored block decoding, `qmd` round-trip (including duplicate keys
 and a >64 KiB record that would overflow qingjian's `u16` length), key
-normalization, `@@@LINK` redirect resolution, and HTML→MD. The Markdown tests are
+normalization, `@@@LINK` redirect resolution, HTML→MD, authentication,
+sign-out and revocation. The Markdown tests are
 regression tests built from real snippets of each dictionary in `./data`; see
 `src/md/tests.rs`. The frontend tests do the same for the sanitizer: real records
 from all five markup vocabularies, asserting the publisher stylesheet, scripts,
