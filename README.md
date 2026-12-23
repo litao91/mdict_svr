@@ -118,8 +118,11 @@ The sliders menu lets you enable **Hover lookup** in the reading pane, copy a
 definition, switch to **Original entry** for images and audio, or sign out.
 Your dictionary and hover preferences stay in this browser. Sign out to end
 the browser session.
-Sessions expire after 12 hours. Before allowing remote access, put the server
-behind an HTTPS reverse proxy. The browser uses a `Secure` cookie.
+Sessions expire after 12 hours. To serve the dictionary on your network, run
+`mdict_svr serve --db ./data --addr 0.0.0.0:8080` and open
+`http://<server-ip>:8080/` from another device. HTTP sends the token and
+session cookie without encryption. Use an HTTPS reverse proxy on untrusted
+networks. Both modes require a token to sign in.
 
 ### HTTP API
 

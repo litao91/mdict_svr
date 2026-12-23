@@ -11,13 +11,40 @@ use axum::{
 use serde_json::json;
 use std::sync::Arc;
 
-const COOKIE: &str = "__Host-mdict";
-const COOKIE_FLAGS: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
+const SECURE_COOKIE: &str = "__Host-mdict";
+const HTTP_COOKIE: &str = "mdict-http";
+
+fn session_cookie(name: &str, value: &str, lifetime: i64) -> String {
+    let secure = if name == SECURE_COOKIE {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict{secure}; Max-Age={lifetime}")
+}
+
+fn session_response(headers: &HeaderMap, name: &str, value: &str, lifetime: i64) -> Response {
+    let set = session_cookie(name, value, lifetime);
+    let mut response = (StatusCode::NO_CONTENT, [(header::SET_COOKIE, set)]).into_response();
+    // A browser can send both cookies on HTTPS. Clear the HTTP cookie too
+    // so an older session cannot silently sign the reader back in.
+    if name == SECURE_COOKIE && cookie(headers, HTTP_COOKIE).is_some() {
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&session_cookie(HTTP_COOKIE, "", 0)).unwrap(),
+        );
+    }
+    response
+}
 
 pub(crate) fn page(html: impl Into<String>) -> Response {
     let policy = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; \
                   img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; base-uri 'self'; form-action 'none'";
-    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(html.into())).into_response()
+    (
+        [(header::CONTENT_SECURITY_POLICY, policy)],
+        Html(html.into()),
+    )
+        .into_response()
 }
 
 pub(super) fn public_routes() -> Router<Arc<AppState>> {
@@ -67,14 +94,20 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .then_some(value.trim())
 }
 
-fn session(headers: &HeaderMap) -> Option<&str> {
+fn cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|h| h.to_str().ok())
         .flat_map(|h| h.split(';'))
         .filter_map(|part| part.trim().split_once('='))
-        .find_map(|(name, value)| (name == COOKIE).then_some(value))
+        .find_map(|(name, value)| (name == key).then_some(value))
+}
+
+fn session(headers: &HeaderMap) -> Option<(&'static str, &str)> {
+    [SECURE_COOKIE, HTTP_COOKIE]
+        .into_iter()
+        .find_map(|name| cookie(headers, name).map(|value| (name, value)))
 }
 
 fn unauthorized() -> Response {
@@ -106,7 +139,7 @@ pub(super) async fn require_access(
             Some(token) => st.auth.valid_token(token).await,
             None => Ok(false),
         }
-    } else if let Some(value) = session(headers) {
+    } else if let Some((_, value)) = session(headers) {
         st.auth.valid_session(value).await
     } else {
         Ok(false)
@@ -114,7 +147,8 @@ pub(super) async fn require_access(
     match authorized {
         Ok(true) => next.run(request).await,
         Ok(false)
-            if matches!(request.uri().path(), "/" | "/index.html") && !headers.contains_key(header::AUTHORIZATION) =>
+            if matches!(request.uri().path(), "/" | "/index.html")
+                && !headers.contains_key(header::AUTHORIZATION) =>
         {
             Redirect::to("/login").into_response()
         }
@@ -129,8 +163,13 @@ async fn login(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response 
     };
     match st.auth.start_session(token).await {
         Ok(Some(value)) => {
-            let cookie = format!("{COOKIE}={value}; {COOKIE_FLAGS}; Max-Age={SESSION_SECONDS}");
-            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+            // A TLS proxy can forward over HTTP. Use the browser's origin
+            // on the login POST and keep the secure default if it is absent.
+            let http = headers
+                .get(header::ORIGIN)
+                .is_some_and(|origin| origin.as_bytes().starts_with(b"http://"));
+            let name = if http { HTTP_COOKIE } else { SECURE_COOKIE };
+            session_response(&headers, name, &value, SESSION_SECONDS)
         }
         Ok(None) => unauthorized(),
         Err(err) => unavailable(err),
@@ -138,14 +177,11 @@ async fn login(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response 
 }
 
 async fn logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let Some(value) = session(&headers) else {
+    let Some((name, value)) = session(&headers) else {
         return unauthorized();
     };
     match st.auth.end_session(value).await {
-        Ok(true) => {
-            let cookie = format!("{COOKIE}=; {COOKIE_FLAGS}; Max-Age=0");
-            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
-        }
+        Ok(true) => session_response(&headers, name, "", 0),
         Ok(false) => unauthorized(),
         Err(err) => unavailable(err),
     }

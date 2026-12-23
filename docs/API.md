@@ -49,15 +49,19 @@ Query parameters cannot authenticate a request. An explicit authorization
 header takes precedence over a cookie. Invalid or missing credentials on the
 API return `401` with `WWW-Authenticate: Bearer` and `{"error":"unauthorized"}`.
 
-**Browser users** visit `/` and enter their token. Use HTTPS for remote access.
-The server listens on plain HTTP, so terminate TLS at a reverse proxy. Local
-development works at `http://127.0.0.1:8080/` in Chromium.
+**Browser users** visit `/` and enter their token. Remote HTTP works directly.
+HTTP sends the token and session cookie without encryption. For HTTPS, use
+a reverse proxy that preserves the browser's `Origin` header.
+
+A login POST with an HTTP origin receives a host-only `mdict-http` cookie.
+HTTPS and requests without an origin retain the `Secure` cookie named
+`__Host-mdict`. API clients can use a bearer token directly on both protocols.
 
 | Request | Behavior |
 | --- | --- |
 | `GET /` | Search page. Redirects to `/login` with `303` if there is no valid session or authorization header. |
 | `GET /login` | Public sign-in page. Its stylesheet, illustration and sign-in script are public. |
-| `POST /session` | Requires a bearer token. Returns `204` with a new 12-hour `Secure`, `HttpOnly`, `SameSite=Strict` cookie. |
+| `POST /session` | Requires a bearer token. Returns `204` with a new 12-hour `HttpOnly`, `SameSite=Strict` cookie. |
 | `DELETE /session` | Requires a valid session cookie. Invalidates the browser session and clears its cookie. Returns `204`. The CLI token remains valid. |
 
 The server stores SHA-256 digests of random tokens and session IDs. It checks

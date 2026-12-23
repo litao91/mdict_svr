@@ -249,3 +249,44 @@ async fn optional_web_shell_and_assets_require_access() {
     assert_eq!(asset.status(), 200);
     assert_eq!(asset.headers()[header::CACHE_CONTROL], "no-store");
 }
+
+#[tokio::test]
+async fn remote_browser_sessions_follow_the_login_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let (_, token) = auth.generate("browser").await.unwrap();
+    let app = router(Arc::new(AppState::new(
+        Arc::new(Registry::new(vec![])),
+        auth,
+        None,
+        None,
+    )));
+    for (origin, name, secure) in [
+        ("http://192.0.2.10:8080", "mdict-http", false),
+        ("https://dictionary.example", "__Host-mdict", true),
+    ] {
+        let post = Request::post("/session")
+            .header(header::ORIGIN, origin)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let login = app.clone().oneshot(post).await.unwrap();
+        assert_eq!(login.status(), 204);
+        let set = login.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(set.starts_with(&format!("{name}=")));
+        assert_eq!(set.contains("; Secure"), secure);
+        assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict"));
+        assert!(!set.contains("Domain="));
+        let cookie = set.split(';').next().unwrap();
+        assert_eq!(call(&app, "GET", "/health", "", cookie).await.status(), 200);
+        let logout = call(&app, "DELETE", "/session", "", cookie).await;
+        assert_eq!(logout.status(), 204);
+        let clear = logout.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(clear.starts_with(&format!("{name}=;")));
+        assert!(clear.contains("Max-Age=0"));
+        assert_eq!(clear.contains("; Secure"), secure);
+        assert_eq!(call(&app, "GET", "/health", "", cookie).await.status(), 401);
+    }
+}

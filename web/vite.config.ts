@@ -29,7 +29,8 @@ function api_proxy(): Plugin {
         const login = target.pathname === '/session'
         if (!login && req.method !== 'GET') return next()
         const shell = target.pathname === '/' || target.pathname === '/index.html'
-        const cookie = req.headers.cookie?.split(/; */).find(c => c.startsWith('__Host-mdict='))
+        const cookie = req.headers.cookie?.split(/; */)
+          .filter(c => c.startsWith('__Host-mdict=') || c.startsWith('mdict-http=')).join('; ')
         try {
           // Vite renders the dev shell only after the API validates the session.
           const upstream = await fetch(shell ? new URL('/health', API) : target, {
@@ -39,6 +40,7 @@ function api_proxy(): Plugin {
             headers: {
               accept: '*/*',
               ...(cookie && { cookie }),
+              ...(login && req.headers.origin && { origin: req.headers.origin }),
               ...(login && req.headers.authorization && { authorization: req.headers.authorization }),
             },
             redirect: 'manual',

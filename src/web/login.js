@@ -14,10 +14,6 @@ token.oninput = () => {
 
 document.querySelector('#login').onsubmit = async event => {
   event.preventDefault();
-  if (!window.isSecureContext) {
-    message.textContent = 'Open this page over HTTPS or localhost to sign in.';
-    return;
-  }
   submit.disabled = true;
   try {
     const response = await fetch('/session', {
