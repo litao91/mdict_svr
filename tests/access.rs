@@ -55,7 +55,6 @@ async fn token_and_session_access() {
         Arc::new(Registry::new(vec![entry])),
         AuthStore::open(db.to_str().unwrap()).await.unwrap(),
         None,
-        None,
     ));
     assert_eq!(
         state.auth.list().await.unwrap()[0],
@@ -208,7 +207,6 @@ async fn non_ascii_dictionary_name() {
         Arc::new(Registry::new(vec![entry])),
         auth,
         None,
-        None,
     )));
     for param in ["q", "prefix"] {
         let uri = format!("/suggest?{param}=ca");
@@ -242,43 +240,6 @@ async fn non_ascii_dictionary_name() {
 }
 
 #[tokio::test]
-async fn optional_web_shell_and_assets_require_access() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    std::fs::create_dir(root.join("assets")).unwrap();
-    std::fs::write(root.join("index.html"), "<body>Optional reader</body>").unwrap();
-    std::fs::write(root.join("assets/test.js"), "void 0").unwrap();
-    let auth = AuthStore::open(root.join("auth.db").to_str().unwrap())
-        .await
-        .unwrap();
-    let (_, token) = auth.generate("web").await.unwrap();
-    let web = mdict_svr::web::WebRoot::open(root).unwrap();
-    let app = router(Arc::new(AppState::new(
-        Arc::new(Registry::new(vec![])),
-        auth,
-        Some(web),
-        None,
-    )));
-    for path in ["/", "/index.html"] {
-        let guest = call(&app, "GET", path, "", "").await;
-        assert_eq!(guest.status(), 303);
-        assert_eq!(guest.headers()[header::LOCATION], "/login");
-        let page = call(&app, "GET", path, &token, "").await;
-        assert_eq!(page.status(), 200);
-        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
-        let html = to_bytes(page.into_body(), 4096).await.unwrap();
-        assert!(std::str::from_utf8(&html)
-            .unwrap()
-            .contains("Optional reader"));
-    }
-    let path = "/assets/test.js";
-    assert_eq!(call(&app, "GET", path, "", "").await.status(), 401);
-    let asset = call(&app, "GET", path, &token, "").await;
-    assert_eq!(asset.status(), 200);
-    assert_eq!(asset.headers()[header::CACHE_CONTROL], "no-store");
-}
-
-#[tokio::test]
 async fn remote_browser_sessions_follow_the_login_origin() {
     let dir = tempfile::tempdir().unwrap();
     let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap())
@@ -288,7 +249,6 @@ async fn remote_browser_sessions_follow_the_login_origin() {
     let app = router(Arc::new(AppState::new(
         Arc::new(Registry::new(vec![])),
         auth,
-        None,
         None,
     )));
     for (origin, name, secure) in [
@@ -348,7 +308,6 @@ async fn reader_returns_attached_images_and_audio_including_media_only_entries()
     let app = router(Arc::new(AppState::new(
         Arc::new(Registry::new(vec![entry])),
         auth,
-        None,
         None,
     )));
     let response = call(&app, "GET", "/lookup?word=pear&format=reader", &token, "").await;

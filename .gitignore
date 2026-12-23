@@ -1,5 +1,4 @@
 /target
 /data
-/web/node_modules
-/web/dist
+/fluent/node_modules
 /mdict-auth.db*

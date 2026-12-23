@@ -6,8 +6,7 @@ read-only `.qmd` files. One server can search several dictionaries and serve
 their illustrations and pronunciation recordings.
 
 The built-in Fluent reader is a Svelte 5 single-page app for desktop and
-mobile. The
-[native Windows and macOS client](https://github.com/litao91/mdict_client)
+mobile. The [native Windows and macOS client](https://github.com/litao91/mdict_client)
 uses the same API. Both require a token issued on the server. There is no
 registration page.
 
@@ -19,8 +18,7 @@ registration page.
 
 You need Rust with Cargo and your own dictionary files. The built-in reader
 ships in the server binary. Node.js is only needed to rebuild the
-[Fluent reader](#develop-the-fluent-reader) or build the
-[alternate interface](#alternate-interface).
+[Fluent reader](#develop-the-fluent-reader).
 
 Run these Bash commands from the repository root. The `PATH` change applies
 to the current shell. In a new terminal, repeat the `export` line or use
@@ -78,6 +76,25 @@ reloading the page. Leave out `dict` to search all dictionaries.
 - Click an illustration to enlarge it. Click the phonetic spelling to hear the
   first available recording, or choose a speaker button for a specific
   pronunciation, such as **UK** or **US**.
+
+## Keyboard shortcuts
+
+Open **Options → Keyboard shortcuts** or press **Ctrl+/** to see the list.
+On macOS, use **⌘** in place of **Ctrl**. These shortcuts apply while the
+reader is open.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+F or Ctrl+K | Focus the search field and select its text |
+| ↑ / ↓ | Browse suggestions |
+| Enter | Look up the exact search text |
+| Ctrl+↑ / Ctrl+↓ | Switch to the previous or next dictionary, including **All** |
+| Ctrl+[ / Ctrl+] | Move back or forward in history |
+| Ctrl+Enter | Copy the definition |
+| Ctrl+Shift+H | Toggle hover lookup |
+| Ctrl++ / Ctrl+− | Increase or decrease the definition text size |
+| Ctrl+0 | Reset the definition text size |
+| Esc | Close the open panel or clear the search |
 
 ## Import dictionaries
 
@@ -227,79 +244,53 @@ A missing or invalid token returns `401` on the API. A missing word or unknown
 dictionary returns `404` on lookup. See the [API reference](docs/API.md) for
 response examples, content negotiation, and multi-dictionary queries.
 
-## Alternate interface
-
-The [alternate Svelte app](web/src/App.svelte) adds light and dark themes, a command palette,
-find-in-entry, pronunciation speed controls, and starred words with Anki,
-CSV, and JSON export. To serve it at `/`, install Node.js and npm, then run
-these commands from the repository root.
-
-```bash
-(cd web && npm ci --replace-registry-host=always && npm run build)
-mdict_svr serve --db ./data --web web/dist
-```
-
-Both interfaces use the same token database and API. Omit `--web` to return
-to the embedded reader.
-
 ## Development
 
 ### Develop the Fluent reader
 
-The [Fluent components](web/src/fluent/) share the Svelte and Vite toolchain
-with the alternate app. Run the Rust server on port 8080, then start Vite
-from another terminal.
+The server embeds the [Fluent Svelte components](fluent/src/) as compiled
+JavaScript. Start the Rust server on port 8080 and run Vite in another
+terminal for live updates.
 
 ```bash
-cd web
-npm ci --replace-registry-host=always
-npm run dev:fluent
+cd fluent
+npm ci
+npm run dev
 ```
 
-Open [http://localhost:5173/](http://localhost:5173/). Both development
-servers use `MDICT_API` to override the default backend URL
-`http://127.0.0.1:8080`. Use `npm run dev` for the alternate interface.
+Open [http://localhost:5173/](http://localhost:5173/). Set `MDICT_API`
+to change the backend from `http://127.0.0.1:8080`.
 
-After editing Fluent, regenerate the two JavaScript modules in
-`src/web/dist/` and include them with the source changes. Cargo embeds
-these files, the HTML shell, icon, and stylesheet in the binary. Run the
-following commands from the repository root.
+After editing Fluent, regenerate the modules in `fluent/dist/` and include
+them with the source changes. From the repository root, rebuild the server
+to embed the latest assets.
 
 ```bash
-(cd web && npm run build:fluent)
+(cd fluent && npm run build)
 cargo build --release --locked
 ```
-
-`npm run build` in `web/` builds both interfaces. Only the alternate app
-needs the `--web web/dist` flag at runtime.
 
 ### Tests
 
 ```bash
 cargo test --locked
-# After installing the optional web dependencies
-(cd web && npm test && npm run check)
+(cd fluent && npm test && npm run check)
 ```
 
-Run the [Fluent browser test](web/scripts/verify-fluent.mjs) against the
-default server with CALD4, OALD9, and their resource files. It checks
-sign-in, shared links, history, media controls and sign-out on desktop
-and mobile. In a second terminal, run the following commands.
+The [browser tests](fluent/scripts/verify-fluent.mjs) use a running server
+with CALD4, OALD9 and their resource files. They exercise sign-in, shared
+links, navigation, shortcuts, media controls and sign-out on desktop and
+mobile. Run them in a second terminal.
 
 ```bash
-cd web
+cd fluent
 npx playwright install chromium
 export BASE=http://127.0.0.1:8080
 read -rs -p 'Test token: ' MDICT_TOKEN
 echo
 export MDICT_TOKEN
-npm run test:fluent
+npm run test:browser
 ```
-
-For the [alternate browser suite](web/scripts/verify-browser.mjs), start
-`just serve-verify` from the repository root with the required dictionaries
-and `web/dist` in place. Run `npm run test:browser` or `npm run perf` from
-`web/` with the same environment variables.
 
 ## Format support
 

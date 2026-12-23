@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use crate::lookup::Dict;
 use crate::md::{decode_record, html_to_markdown};
 
-pub(crate) mod access;
+mod access;
 mod reader;
 
 /// One loaded dictionary plus its optional resource store.
@@ -60,8 +60,6 @@ impl Registry {
 pub struct AppState {
     pub registry: Arc<Registry>,
     pub auth: crate::auth::AuthStore,
-    /// Optional Svelte build served in place of the embedded Fluent reader.
-    pub web: Option<crate::web::WebRoot>,
     /// External decoder behind `/transcode`, for codecs no browser can play
     /// (Ogg-Speex `.spx`). `None` makes the route answer 501 and the UI keeps
     /// offering the file as a download instead.
@@ -73,8 +71,7 @@ pub struct AppState {
     /// immutable and the conversion is the slowest thing this server does
     /// (~150 ms for a 237 KB entry), so a hit is pure win.
     md_cache: Mutex<HashMap<String, Arc<String>>>,
-    /// Gzipped bytes for immutable assets, keyed by path: compressing a
-    /// 400 KB bundle costs ~10 ms per request otherwise.
+    /// Gzipped dictionary assets keyed by path.
     gz_cache: Mutex<HashMap<String, Arc<Vec<u8>>>>,
 }
 
@@ -82,13 +79,11 @@ impl AppState {
     pub fn new(
         registry: Arc<Registry>,
         auth: crate::auth::AuthStore,
-        web: Option<crate::web::WebRoot>,
         ffmpeg: Option<PathBuf>,
     ) -> Self {
         Self {
             registry,
             auth,
-            web,
             ffmpeg,
             transcode_cache: Mutex::new(HashMap::new()),
             md_cache: Mutex::new(HashMap::new()),
@@ -128,7 +123,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("web/dist/search.js"),
+                    include_str!("../fluent/dist/search.js"),
                 )
             }),
         )
@@ -143,18 +138,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Always registered: with no `--ffmpeg` it answers 501, which is how
         // the UI learns there is nothing to convert with.
         .route("/transcode/{*path}", get(transcode));
-    // Both SPAs keep navigation in the query string, leaving other paths
-    // available for dictionary resources.
-    let router = if state.web.is_some() {
-        router
-            .route("/", get(crate::web::index))
-            .route("/index.html", get(crate::web::index))
-            .route("/assets/{*path}", get(crate::web::asset))
-    } else {
-        let index = get(async || access::page(include_str!("web/index.html")));
-        router.route("/", index.clone()).route("/index.html", index)
-    };
     router
+        .route("/", get(access::shell))
+        .route("/index.html", get(access::shell))
         .fallback(fallback_resource)
         .layer(middleware::from_fn_with_state(Arc::clone(&state), compress))
         .layer(middleware::from_fn_with_state(
@@ -310,7 +296,7 @@ fn rewrite_urls(html: &str, dict: &str) -> String {
 /// Collect the raw HTML for `word` from the selected dictionary (or all of them).
 /// Returns `(dict_name, html)` pairs in registry order, with URLs rewritten for
 /// that dictionary.
-pub(crate) fn gather_html(
+fn gather_html(
     st: &AppState,
     word: &str,
     dict: Option<&str>,
@@ -784,10 +770,7 @@ pub struct ResourceQuery {
 
 /// Serve a resource by path. With `dict`, use that dictionary's store; without it,
 /// search every loaded resource store in registry order (first match wins).
-///
-/// `crate::web` calls this too, so an SPA route that matches no built file still
-/// resolves a dictionary asset keyed the same way.
-pub(crate) async fn serve_resource(st: &AppState, dict: Option<&str>, path: &str) -> Response {
+async fn serve_resource(st: &AppState, dict: Option<&str>, path: &str) -> Response {
     match resource_bytes(st, dict, path) {
         Ok(bytes) => {
             // Speex and friends cannot be played by any browser, so with a
@@ -1059,9 +1042,7 @@ fn is_compressible(content_type: &str) -> bool {
         || content_type.contains("xml")
 }
 
-/// Gzip every compressible response. Dictionary HTML runs to 237 KB and the
-/// bundle to 400 KB; on the wire that is the difference between a fast lookup
-/// and a slow one, and nothing else in this binary spoke `Content-Encoding`.
+/// Gzip text responses when the client accepts it.
 async fn compress(State(st): State<Arc<AppState>>, req: Request<Body>, next: Next) -> Response {
     let wants_gzip = req
         .headers()

@@ -37,36 +37,26 @@ fn session_response(headers: &HeaderMap, name: &str, value: &str, lifetime: i64)
     response
 }
 
-pub(crate) fn page(html: impl Into<String>) -> Response {
+pub(super) async fn shell() -> Response {
     let policy = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; \
                   img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; base-uri 'self'; form-action 'none'";
     (
         [(header::CONTENT_SECURITY_POLICY, policy)],
-        Html(html.into()),
+        Html(include_str!("../../fluent/index.html")),
     )
         .into_response()
 }
 
 pub(super) fn public_routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(
-            "/login",
-            get(async |State(st): State<Arc<AppState>>| {
-                let shell = include_str!("../web/index.html");
-                if st.web.is_some() {
-                    page(shell.replace("<body>", "<body data-external>"))
-                } else {
-                    page(shell)
-                }
-            }),
-        )
+        .route("/login", get(shell))
         .route("/session", post(login).delete(logout))
         .route(
             "/_mdict/login.js",
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("../web/dist/login.js"),
+                    include_str!("../../fluent/dist/login.js"),
                 )
             }),
         )
@@ -75,7 +65,7 @@ pub(super) fn public_routes() -> Router<Arc<AppState>> {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("../web/style.css"),
+                    include_str!("../../fluent/style.css"),
                 )
             }),
         )
@@ -84,7 +74,7 @@ pub(super) fn public_routes() -> Router<Arc<AppState>> {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "image/svg+xml")],
-                    include_str!("../web/books.svg"),
+                    include_str!("../../fluent/books.svg"),
                 )
             }),
         )

@@ -17,7 +17,7 @@ the exact request/response shapes, status codes, headers, and error bodies.
   - [`GET /suggest`](#get-suggest)
   - [`GET /res/{dict}/{path}`](#get-resdictpath)
   - [`GET /{path}` (asset fallback)](#get-path-asset-fallback)
-  - [Web interfaces](#web-interfaces)
+  - [Fluent reader](#fluent-reader)
   - [How definition URLs are made to work](#how-definition-urls-are-made-to-work)
 - [Output formats](#output-formats)
 - [Multi-dictionary resolution](#multi-dictionary-resolution)
@@ -467,32 +467,23 @@ the browser requests from this origin.
 curl -H "Authorization: Bearer $TOKEN" -i 'http://127.0.0.1:8080/media/english/thumb/f/fru/fruit/fruit.jpg'
 ```
 
-### Web interfaces
+### Fluent reader
 
-The default Fluent reader and the alternate interface are Svelte single-page
-apps. The default shell loads the public sign-in module and loads the reader
-module only after authentication. With `--web <DIR>`, the sign-in page opens
-the alternate app from `<DIR>` once a session is established.
+Fluent is the embedded Svelte single-page app. The public sign-in module
+loads the reader only after authentication. No separate frontend directory
+is needed at runtime.
 
-| Route | Response | Caching |
+| Route | Response | Access |
 | --- | --- | --- |
-| `GET /` and `GET /index.html` | the app shell | `Cache-Control: no-store` |
-| `GET /_mdict/search.js` | protected Fluent reader module | `Cache-Control: no-store` |
-| `GET /assets/{path}` | hashed build output from `<DIR>/assets/` with `--web` | `Cache-Control: no-store` |
+| `GET /` and `GET /index.html` | Reader shell | Token or session |
+| `GET /login` | Sign-in shell | Public |
+| `GET /_mdict/login.js` | Sign-in module | Public |
+| `GET /_mdict/search.js` | Fluent reader module | Token or session |
 
-Both apps use query parameters for shareable lookups, such as
-`/?word=apple&dict=OALD9`. In Fluent, omitting `dict` on a shared lookup
-searches all dictionaries. The browser history restores prior entries
-without reloading. This leaves root-relative paths such as `/txbapple.jpg`
-available for dictionary assets.
-
-**Asset shadowing with `--web`.** A dictionary could in principle store a resource literally
-keyed `index.html` or under `assets/`. Both handlers therefore fall through to the
-[asset fallback](#get-path-asset-fallback) when the file is not present in
-`<DIR>`, so a stored asset wins over a 404 and route priority ceases to matter.
-Paths are joined with a component-wise check (`..`, `.`, absolute paths and
-percent-decoded traversal are all rejected) and the result is canonicalized and
-required to stay inside `<DIR>`.
+Use query parameters for shareable lookups, such as
+`/?word=apple&dict=OALD9`. Omitting `dict` searches all dictionaries.
+Browser history restores prior entries without reloading. This leaves
+root-relative paths such as `/txbapple.jpg` available for dictionary assets.
 
 **Opening a definition in a browser.** An authenticated request to
 `/word/{word}` or `/lookup` that carries `Sec-Fetch-Dest: document` (a real
@@ -773,7 +764,7 @@ Exits `2` and prints `not found: <WORD>` to stderr when the word is absent.
 Run the HTTP server with one or more dictionaries.
 
 ```
-mdict_svr serve --db <NAME=PATH|PATH|DIR> [--db ...] [--res <NAME=PATH|PATH|DIR> ...] [--addr <ADDR>] [--auth-db <PATH>] [--web <DIR>] [--ffmpeg <PATH>]
+mdict_svr serve --db <NAME=PATH|PATH|DIR> [--db ...] [--res <NAME=PATH|PATH|DIR> ...] [--addr <ADDR>] [--auth-db <PATH>] [--ffmpeg <PATH>]
 ```
 
 | Flag | Required | Description |
@@ -781,7 +772,6 @@ mdict_svr serve --db <NAME=PATH|PATH|DIR> [--db ...] [--res <NAME=PATH|PATH|DIR>
 | `--db <spec>` | yes (repeatable) | A dictionary. `NAME=PATH`, a bare `PATH` to a `.qmd` (name = file stem), **or a directory** (scanned recursively for `*.qmd`). |
 | `--res <spec>` | no (repeatable) | A resource store. `NAME=PATH` attaches to dictionary `NAME`; a bare `PATH` attaches to the sole dictionary (ambiguous with several → error); a directory is scanned for `*.res.qmd`. |
 | `--ffmpeg <PATH>` | no | ffmpeg binary used to decode audio no browser can play (Ogg-Speex `.spx`). Defaults to `$MDICT_FFMPEG`, then `ffmpeg` on `PATH`; without any of them those files stay download-only. |
-| `--web <DIR>` | no | Serve a built web UI (the `web/dist` output of the Svelte frontend) from the same origin. The directory must contain `index.html` or `serve` exits with an error. Omit it to use the built-in Fluent Svelte app. |
 | `--auth-db <PATH>` | no | Turso token database, default `mdict-auth.db`. The server requires at least one active token at startup. |
 | `--addr <ADDR>` | no | Bind address, default `127.0.0.1:8080`. |
 

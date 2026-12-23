@@ -63,82 +63,33 @@ info DB:
 
 # ── serve ──────────────────────────────────────────────────────────────────
 
-# ffmpeg used to convert Ogg-Speex pronunciation audio; empty disables it
-ffmpeg := env_var_or_default("MDICT_FFMPEG", "web/node_modules/ffmpeg-static/ffmpeg")
-
-# Serve the HTTP API for every dictionary under $MDICT_DATA (default ./data)
+# Serve the embedded Fluent reader and API
 serve: build
-    #!/usr/bin/env bash
-    args=(--db {{data}} --addr {{addr}})
-    [ -x "{{ffmpeg}}" ] && args+=(--ffmpeg "{{ffmpeg}}")
-    ./target/debug/mdict_svr serve "${args[@]}"
+    ./target/debug/mdict_svr serve --db "{{data}}" --addr "{{addr}}"
 
-# Serve the API and the built web UI from one origin (run web-build first)
-serve-web: build
-    #!/usr/bin/env bash
-    args=(--db {{data}} --web web/dist --addr {{addr}})
-    [ -x "{{ffmpeg}}" ] && args+=(--ffmpeg "{{ffmpeg}}")
-    ./target/debug/mdict_svr serve "${args[@]}"
+# Install the Svelte toolchain
+fluent-install:
+    cd fluent && {{npm}} ci
 
-# Serve as the browser verification does: the Sound store attached explicitly
-# (directory scanning skips Sound_us_uk.res.qmd) and Speex transcoding on
-serve-verify: build
-    #!/usr/bin/env bash
-    args=(--db {{data}} --res Sound={{data}}/Sound_us_uk.res.qmd --web web/dist --addr {{addr}})
-    [ -x "{{ffmpeg}}" ] && args+=(--ffmpeg "{{ffmpeg}}")
-    ./target/debug/mdict_svr serve "${args[@]}"
-
-# The same, optimised. Measure against this one: the debug binary spends five
-# times as long in a lookup, which reads as a slow network rather than a slow
-# build.
-serve-verify-release: release
-    #!/usr/bin/env bash
-    args=(--db {{data}} --res Sound={{data}}/Sound_us_uk.res.qmd --web web/dist --addr {{addr}})
-    [ -x "{{ffmpeg}}" ] && args+=(--ffmpeg "{{ffmpeg}}")
-    ./target/release/mdict_svr serve "${args[@]}"
-
-# ── web frontend ────────────────────────────────────────────────────────────
-
-# Install the frontend dependencies
-web-install:
-    cd web && {{npm}} install
-
-# Dev server on :5173 with a catch-all proxy to the Rust API on :8080
-web-dev:
-    cd web && {{npm}} run dev
-
-# Run the built-in Fluent reader with live updates and the same API proxy
+# Run Vite with an API proxy to the Rust server
 fluent-dev:
-    cd web && {{npm}} run dev:fluent
+    cd fluent && {{npm}} run dev
 
-# Regenerate just the Svelte modules embedded by Cargo
+# Regenerate the Svelte modules embedded by Cargo
 fluent-build:
-    cd web && {{npm}} run build:fluent
+    cd fluent && {{npm}} run build
 
-# Production builds for both the embedded reader and web/dist
-web-build:
-    cd web && {{npm}} run build
+fluent-test:
+    cd fluent && {{npm}} test
 
-# Frontend unit tests (vitest + jsdom, real records from ./data)
-web-test:
-    cd web && {{npm}} test
+fluent-check:
+    cd fluent && {{npm}} run check
 
-# svelte-check over the whole frontend
-web-check:
-    cd web && {{npm}} run check
+# Test against a running server with BASE and MDICT_TOKEN set
+fluent-test-browser:
+    cd fluent && {{npm}} run test:browser
 
-# Headless-Chromium end-to-end pass; needs a running `just serve-verify`
-web-test-browser:
-    cd web && {{npm}} run test:browser
+# Regenerate the embedded modules before building the server
+all: fluent-build build
 
-# Throttled waterfall and reading-loop timings; needs a running server
-web-perf:
-    cd web && {{npm}} run perf
-
-# ── everything ──────────────────────────────────────────────────────────────
-
-# Build the binary and the frontend bundle
-all: web-build build
-
-# Every check: Rust tests, frontend unit tests, type check
-verify: test web-test web-check
+verify: test fluent-test fluent-check

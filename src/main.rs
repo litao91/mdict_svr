@@ -10,7 +10,6 @@ use mdict_svr::build;
 use mdict_svr::lookup::Dict;
 use mdict_svr::md::{decode_record, html_to_markdown};
 use mdict_svr::server::{router, AppState, DictEntry, Registry};
-use mdict_svr::web::WebRoot;
 
 #[derive(Parser)]
 #[command(
@@ -82,10 +81,6 @@ enum Command {
         /// Socket address to bind
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
-        /// Directory of built web UI assets to serve alongside the API (the
-        /// output of `npm run build` in `web/`). Must contain `index.html`.
-        #[arg(long)]
-        web: Option<PathBuf>,
         /// ffmpeg binary used by `GET /transcode` to decode audio no browser can
         /// play (Ogg-Speex `.spx`). Without it those files stay download-only.
         #[arg(long)]
@@ -150,8 +145,8 @@ async fn main() -> Result<()> {
             res_out,
         } => cmd_import(mdx, mdd, out, res_out).await,
         Command::Lookup { word, db, format } => cmd_lookup(word, db, format),
-        Command::Serve { db, res, addr, web, ffmpeg, auth_db } => {
-            cmd_serve(db, res, addr, web, ffmpeg, auth_db).await
+        Command::Serve { db, res, addr, ffmpeg, auth_db } => {
+            cmd_serve(db, res, addr, ffmpeg, auth_db).await
         }
         Command::Info { db } => cmd_info(db),
     }
@@ -522,18 +517,9 @@ async fn cmd_serve(
     db: Vec<String>,
     res: Vec<String>,
     addr: String,
-    web: Option<PathBuf>,
     ffmpeg: Option<PathBuf>,
     auth_db: String,
 ) -> Result<()> {
-    // Validate up front so a typo'd path fails before the dictionaries load.
-    let web = match &web {
-        Some(dir) => Some(
-            WebRoot::open(dir)
-                .with_context(|| format!("opening web assets {}", dir.display()))?,
-        ),
-        None => None,
-    };
     let ffmpeg = match locate_ffmpeg(ffmpeg)? {
         Some(canon) => {
             println!("transcoding undecodable audio with {}", canon.display());
@@ -663,10 +649,7 @@ async fn cmd_serve(
             "no access tokens in {auth_db}. Run mdict_svr token generate --auth-db {auth_db} first"
         );
     }
-    if let Some(root) = &web {
-        println!("serving web UI from {}", root.dir().display());
-    }
-    let state = Arc::new(AppState::new(Arc::new(Registry::new(entries)), auth, web, ffmpeg));
+    let state = Arc::new(AppState::new(Arc::new(Registry::new(entries)), auth, ffmpeg));
     let app = router(state);
 
     let listener = tokio::net::TcpListener::bind(&addr)
