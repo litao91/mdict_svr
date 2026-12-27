@@ -1,15 +1,19 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
+  import { onDestroy } from 'svelte'
+  import Gallery from './Gallery.svelte'
   import Original from './Original.svelte'
-  import { lookupURL, plainText, recordingLabel, resourceURL, wordAt, type Definition, type Section } from './reader'
+  import { lookupURL, plainText, recordingLabels, resourceURL, wordAt, type Definition, type Section } from './reader'
 
-  let { data, current, dictionary, fontSize, hover, follow, notify, preview, keydown }: {
+  let { data, current, dictionary, fontSize, hover, follow, searchAll, notify, preview, keydown, saved, onSave }: {
     data: Definition
     current: string
     dictionary: string
     fontSize: number
     hover: boolean
     follow: (word: string) => void
+    searchAll: () => void
+    saved: boolean
+    onSave: () => void
     notify: (message: string) => void
     keydown: (event: KeyboardEvent) => void
     preview: (word: string, signal: AbortSignal) => Promise<Section[]>
@@ -20,8 +24,11 @@
   let single = $derived(Array.isArray(data) && data.length === 1 ? data[0] : undefined)
   let audio: HTMLAudioElement | undefined
   let playing = $state('')
-  let dialog: HTMLDialogElement
-  let enlarged = $state<{ src: string; alt: string }>()
+  let loading = $state(false)
+  let failed = $state.raw<{ url: string; section: Section }>()
+  let expanded = $state.raw<Section>()
+  let gallery: Gallery
+  const unavailable = new Set<string>()
   let tooltip = $state<{ word: string; text: string; x: number; y: number }>()
   let timer: number | undefined
   let hovering: AbortController | undefined
@@ -38,35 +45,80 @@
 
   onDestroy(() => {
     hidePreview()
-    audio?.pause()
-    audio = undefined
+    stop()
   })
 
-  function play(url: string, key = url) {
-    audio?.pause()
+  function stop() {
+    const clip = audio
+    audio = undefined
+    playing = ''
+    loading = false
+    failed = undefined
+    if (clip) {
+      clip.pause()
+      clip.removeAttribute('src')
+      clip.load()
+    }
+  }
+
+  function expand(section?: Section) {
+    const previous = expanded
+    if (previous && previous.audio.slice(2).some(item => resourceURL(previous, item) === (playing || failed?.url))) stop()
+    expanded = section
+  }
+
+  export function dismissMedia() {
+    if (playing || failed) stop()
+    else if (expanded) expand()
+    else return false
+    return true
+  }
+
+  export function pronounce(index: number) {
+    if (!Array.isArray(data)) return
+    const section = data.find(section => section.audio.length > index)
+    if (section) play(resourceURL(section, section.audio[index]), section)
+  }
+
+  function play(url: string, section?: Section) {
+    const same = playing === url
+    stop()
+    if (same) return
     const clip = new Audio(url)
     audio = clip
-    playing = key
+    playing = url
+    loading = true
+    clip.onplaying = () => {
+      if (audio === clip) loading = false
+    }
     clip.onpause = clip.onended = () => {
       if (audio === clip) playing = ''
     }
-    clip.play().catch(() => {
+    // A stream may fail after play() resolves. Ignore late events from
+    // a cancelled clip, including the error caused by clearing its src.
+    const onFailure = () => {
       if (audio !== clip) return
-      playing = ''
-      notify('This recording is unavailable.')
-    })
+      stop()
+      if (section) failed = { url, section }
+      else notify('This recording is unavailable.')
+    }
+    clip.onerror = onFailure
+    clip.play().catch(onFailure)
   }
 
-  async function enlarge(src: string, alt: string) {
+  function enlarge(src: string) {
     hidePreview()
-    enlarged = { src, alt }
-    await tick()
-    dialog.showModal()
+    if (!Array.isArray(data)) return
+    const pictures = data.flatMap(section => section.images.map(item => ({
+      src: resourceURL(section, item), alt: item.label || current, source: section.name,
+    }))).filter(item => !unavailable.has(item.src))
+    const index = pictures.findIndex(item => item.src === src)
+    if (index >= 0) gallery.open(pictures, index)
   }
 
   function clickWord(event: MouseEvent) {
     const target = event.target as Element
-    if (target.closest('button') || !getSelection()?.isCollapsed) return
+    if (!target.closest('.entry-text') || !getSelection()?.isCollapsed) return
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const label = target.closest('a')?.dataset.word || wordAt(definition, event.clientX, event.clientY)
     if (label) {
@@ -77,7 +129,7 @@
 
   function point(event: PointerEvent) {
     hidePreview()
-    if (!hover || (event.target as Element).closest('button') || event.buttons || event.pointerType === 'touch') return
+    if (!hover || !(event.target as Element).closest('.entry-text') || event.buttons || event.pointerType === 'touch') return
     const { clientX: x, clientY: y } = event
     timer = window.setTimeout(async () => {
       const word = wordAt(definition, x, y)
@@ -101,35 +153,84 @@
 
 <svelte:window onblur={hidePreview} />
 
+{#snippet recordings(section: Section, extra: boolean)}
+  {@const labels = recordingLabels(section)}
+  {#each extra ? labels.slice(2) : labels.slice(0, 2) as label, index}
+    {@const url = resourceURL(section, section.audio[extra ? index + 2 : index])}
+    {@const active = playing === url}
+    {@const title = [active ? 'Stop' : 'Play', label === 'Play' ? '' : label, 'pronunciation'].filter(Boolean).join(' ')}
+    <button class="recording" class:playing={active} {title} aria-label={title} aria-busy={active && loading} onclick={() => play(url, section)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        {#if active && loading}
+          <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+        {:else if active}
+          <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+        {:else}
+          <path d="M11 4 5 9H2v6h3l6 5ZM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+        {/if}
+      </svg>
+      <span>{active && label === 'Play' ? 'Stop' : label}</span>
+    </button>
+  {/each}
+{/snippet}
+
 {#snippet pronunciation(section: Section)}
+  {@const more = expanded === section}
   <span class="pronunciation">
     {#if section.pronunciation}
       {#if section.audio.length}
         {@const url = resourceURL(section, section.audio[0])}
-        <button class="phonetics" class:playing={playing === 'ipa:' + url} title="Play pronunciation"
-          onclick={() => play(url, 'ipa:' + url)}>/{section.pronunciation}/</button>
+        <button class="phonetics" class:playing={playing === url} title={playing === url ? 'Stop pronunciation' : 'Play pronunciation'}
+          onclick={() => play(url, section)}>/{section.pronunciation}/</button>
       {:else}
         <span>/{section.pronunciation}/</span>
       {/if}
     {/if}
-    {#each section.audio as item, index}
-      {@const url = resourceURL(section, item)}
-      {@const label = recordingLabel(section, item, index)}
-      {@const title = ['Play', label, 'pronunciation'].filter(Boolean).join(' ')}
-      <button class="recording" class:playing={playing === url} {title} aria-label={title} onclick={() => play(url)}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5ZM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>
-        <span>{label}</span>
+    {@render recordings(section, false)}
+    {#if section.audio.length > 2}
+      <button class="more-recordings" aria-expanded={more} onclick={() => expand(more ? undefined : section)}>
+        {more ? 'Less' : '+' + (section.audio.length - 2) + ' more'}
       </button>
-    {/each}
+    {/if}
   </span>
 {/snippet}
 
+{#snippet recordingDetails(section: Section)}
+  {#if expanded === section}
+    <div class="pronunciation additional">{@render recordings(section, true)}</div>
+  {/if}
+  {#if failed?.section === section}
+    {@const url = failed.url}
+    <div class="recording-error">
+      <span role="alert">This recording is unavailable.</span>
+      <button class="retry" onclick={() => play(url, section)}>Retry</button>
+      <button aria-label="Dismiss recording error" title="Dismiss (Esc)" onclick={stop}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
 <section id="result">
-  <div class="head">
-    <h1 id="headword">{current}</h1>
-    {#if single}<span id="ipa">{@render pronunciation(single)}</span>{/if}
+  <div class="entry-heading">
+    <div class="head">
+      <h1 id="headword">{current}</h1>
+      {#if single}<span id="ipa">{@render pronunciation(single)}</span>{/if}
+    </div>
+    <button id="save-word" aria-pressed={saved} aria-label="Save word"
+      title={saved ? 'Remove from saved words' : 'Save word in this browser'} onclick={onSave}>
+      <svg viewBox="0 0 24 24"><path d="M5 5q0-2 2-2h10q2 0 2 2v16l-7-5-7 5Z"/></svg>
+      <span>{saved ? 'Saved' : 'Save'}</span>
+    </button>
   </div>
-  {#if single?.part}<div id="part">{single.part}</div>{/if}
+  {#if single}{@render recordingDetails(single)}{/if}
+  {#if single?.part}<div id="part" class="part">{single.part}</div>{/if}
+  {#if single?.audio.length && !single.images.length && !single.runs.some(run => run.text.trim())}
+    <div class="audio-only">
+      This entry has recordings only.
+      {#if dictionary}<button onclick={searchAll}>Look up in All</button>{/if}
+    </div>
+  {/if}
   <!-- Clicking plain text is an additional pointer shortcut. Links and controls are keyboard accessible. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div id="definition" bind:this={definition} onclick={clickWord} onpointermove={point} onpointerleave={hidePreview}>
@@ -137,31 +238,40 @@
       {#each data as section}
         <div class="sense">
           {#if !single}
-            <div><strong>{section.name}</strong></div>
-            {#if section.pronunciation || section.audio.length || section.part}
-              <div>{@render pronunciation(section)} {section.part}</div>
-            {/if}
+            <div class="source-name">
+              <strong>{section.name}</strong>
+              {@render pronunciation(section)}
+            </div>
+            {@render recordingDetails(section)}
+            {#if section.part}<div class="part">{section.part}</div>{/if}
           {/if}
           {#if section.images.length}
             <div class="illustrations">
               {#each section.images as item}
                 {@const src = resourceURL(section, item)}
                 {@const alt = item.label || current}
-                <button title="Enlarge image" aria-label={'Enlarge image of ' + alt} onclick={() => enlarge(src, alt)}>
-                  <img {src} {alt} loading="lazy" onerror={e => e.currentTarget.parentElement!.hidden = true}>
+                <button title="Enlarge image" aria-label={'Enlarge image of ' + alt} onclick={() => enlarge(src)}>
+                  <img {src} {alt} loading="lazy" onerror={e => {
+                    unavailable.add(src)
+                    e.currentTarget.parentElement!.hidden = true
+                  }}>
                 </button>
               {/each}
             </div>
           {/if}
-          {#each section.runs as run}
-            {#if run.link}
-              <a href={lookupURL(run.link, dictionary)} data-word={run.link} class:bold={run.bold} class:italic={run.italic}>{run.text}</a>
-            {:else if run.bold || run.italic}
-              <span class:bold={run.bold} class:italic={run.italic}>{run.text}</span>
-            {:else}
-              {run.text}
-            {/if}
-          {/each}
+          {#if section.runs.length}
+            <div class="entry-text">
+              {#each section.runs as run}
+                {#if run.link}
+                  <a href={lookupURL(run.link, dictionary)} data-word={run.link} class:bold={run.bold} class:italic={run.italic}>{run.text}</a>
+                {:else if run.bold || run.italic}
+                  <span class:bold={run.bold} class:italic={run.italic}>{run.text}</span>
+                {:else}
+                  {run.text}
+                {/if}
+              {/each}
+            </div>
+          {/if}
         </div>
       {/each}
     {:else}
@@ -177,9 +287,4 @@
   </div>
 {/if}
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog id="lightbox" bind:this={dialog} aria-label="Enlarged dictionary image"
-  onclick={() => dialog.close()} onclose={() => enlarged = undefined}>
-  <button aria-label="Close image"><svg viewBox="0 0 24 24"><path d="M6 18 18 6M6 6l12 12"/></svg></button>
-  {#if enlarged}<img src={enlarged.src} alt={enlarged.alt}>{/if}
-</dialog>
+<Gallery bind:this={gallery} word={current} />

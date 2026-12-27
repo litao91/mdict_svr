@@ -14,6 +14,16 @@ use mdict_svr::{
 };
 use tower::ServiceExt;
 
+fn store(dir: &tempfile::TempDir, file: &str, kind: u32, rows: &[(&str, &[u8])]) -> Arc<Dict> {
+    let path = dir.path().join(file);
+    let mut qmd = QmdBuilder::create(&path, kind == KIND_RESOURCE, Meta::default()).unwrap();
+    for &(key, bytes) in rows {
+        qmd.add(key, bytes, kind).unwrap();
+    }
+    qmd.finish().unwrap();
+    Arc::new(Dict::open(&path).unwrap())
+}
+
 async fn call(app: &Router, method: &str, uri: &str, token: &str, cookie: &str) -> Response {
     let mut req = Request::builder().uri(uri).method(method);
     if !token.is_empty() {
@@ -38,18 +48,15 @@ async fn token_and_session_access() {
     assert_ne!(token, other);
     drop(auth);
 
-    let build = |filename: &str, key, data, kind| {
-        let path = dir.path().join(filename);
-        let mut builder =
-            QmdBuilder::create(&path, kind == KIND_RESOURCE, Meta::default()).unwrap();
-        builder.add(key, data, kind).unwrap();
-        builder.finish().unwrap();
-        Arc::new(Dict::open(path).unwrap())
-    };
     let entry = DictEntry {
         name: "test".into(),
-        dict: build("test.qmd", "cat", b"<b>cat</b>", KIND_HTML),
-        res: Some(build("test.res.qmd", "cat.css", b"body{}", KIND_RESOURCE)),
+        dict: store(&dir, "test.qmd", KIND_HTML, &[("cat", b"<b>cat</b>")]),
+        res: Some(store(
+            &dir,
+            "test.res.qmd",
+            KIND_RESOURCE,
+            &[("cat.css", b"body{}")],
+        )),
     };
     let state = Arc::new(AppState::new(
         Arc::new(Registry::new(vec![entry])),
@@ -282,20 +289,10 @@ async fn remote_browser_sessions_follow_the_login_origin() {
 #[tokio::test]
 async fn reader_returns_attached_images_and_audio_including_media_only_entries() {
     let dir = tempfile::tempdir().unwrap();
-    let store = |file: &str, resource: bool, rows: &[(&str, &[u8])]| {
-        let path = dir.path().join(file);
-        let mut qmd = QmdBuilder::create(&path, resource, Meta::default()).unwrap();
-        for &(key, bytes) in rows {
-            qmd.add(key, bytes, if resource { KIND_RESOURCE } else { KIND_HTML })
-                .unwrap();
-        }
-        qmd.finish().unwrap();
-        Arc::new(Dict::open(&path).unwrap())
-    };
     let entry = DictEntry {
         name: "English UK".into(),
-        dict: store("words.qmd", false, &[("pear", br#"<img src="/media/thumb/pear.jpg" alt="Pear"><img src="missing.jpg"><a href="sound://pear.mp3">UK</a>"#)]),
-        res: Some(store("words.res.qmd", true, &[
+        dict: store(&dir, "words.qmd", KIND_HTML, &[("pear", br#"<img src="/media/thumb/pear.jpg" alt="Pear"><img src="missing.jpg"><a href="sound://pear.mp3">UK</a>"#)]),
+        res: Some(store(&dir, "words.res.qmd", KIND_RESOURCE, &[
             ("media/fullsize/pear.jpg", b"image"),
             ("media/thumb/pear.jpg", b"thumb"),
             ("pear.mp3", b"audio"),
@@ -328,5 +325,63 @@ async fn reader_returns_attached_images_and_audio_including_media_only_entries()
     ] {
         assert_eq!(call(&app, "GET", path, "", "").await.status(), 401);
         assert_eq!(call(&app, "GET", path, &token, "").await.status(), 200);
+    }
+}
+
+// A passthrough process simulates the header FFmpeg writes to a pipe. The
+// integration test needs no installed codecs or dictionary recordings.
+#[cfg(unix)]
+#[tokio::test]
+async fn resource_and_transcode_share_the_finished_wav() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let decoder = dir.path().join("decoder");
+    fs::write(&decoder, "#!/bin/sh\ncat\n").unwrap();
+    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut stream = b"RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x01\0\
+                       \x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\xff\xff\xff\xff"
+        .to_vec();
+    // Exceed ordinary pipe buffers so the decoder must drain stdout while
+    // sending the input. The two different samples also check byte order.
+    const PCM_LEN: u32 = 512 * 1024;
+    stream.extend([1, 0, 2, 0].into_iter().cycle().take(PCM_LEN as usize));
+    let entry = DictEntry {
+        name: "Sounds".into(),
+        dict: store(&dir, "words.qmd", KIND_HTML, &[("pear", b"pear")]),
+        res: Some(store(
+            &dir,
+            "words.res.qmd",
+            KIND_RESOURCE,
+            &[("pear.spx", &stream)],
+        )),
+    };
+    let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let (_, token) = auth.generate("reader").await.unwrap();
+    let app = router(Arc::new(AppState::new(
+        Arc::new(Registry::new(vec![entry])),
+        auth,
+        Some(decoder.clone()),
+    )));
+    let mut expected = stream;
+    expected[4..8].copy_from_slice(&(36 + PCM_LEN).to_le_bytes());
+    expected[40..44].copy_from_slice(&PCM_LEN.to_le_bytes());
+    for path in ["/res/Sounds/pear.spx", "/transcode/pear.spx?dict=Sounds"] {
+        let response = call(&app, "GET", path, &token, "").await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "audio/wav");
+        let body = to_bytes(response.into_body(), expected.len())
+            .await
+            .unwrap();
+        assert_eq!(body.len(), expected.len());
+        assert_eq!(&body[..44], &expected[..44]);
+        assert!(body[44..] == expected[44..]);
+        // After the first response only the shared cache can satisfy a request.
+        if decoder.exists() {
+            fs::remove_file(&decoder).unwrap();
+        }
+        assert_eq!(call(&app, "GET", path, "", "").await.status(), 401);
     }
 }

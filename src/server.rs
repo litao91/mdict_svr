@@ -14,6 +14,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
+use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -23,6 +24,7 @@ use crate::md::{decode_record, html_to_markdown};
 
 mod access;
 mod reader;
+mod wav;
 
 /// One loaded dictionary plus its optional resource store.
 pub struct DictEntry {
@@ -64,9 +66,8 @@ pub struct AppState {
     /// (Ogg-Speex `.spx`). `None` makes the route answer 501 and the UI keeps
     /// offering the file as a download instead.
     pub ffmpeg: Option<PathBuf>,
-    /// Transcoded clips keyed by `dict\u0000path`. A Speex clip is a few KB in
-    /// and ~100 KB of WAV out, so caching beats re-decoding on every replay.
-    transcode_cache: Mutex<HashMap<String, Arc<Vec<u8>>>>,
+    /// Both audio routes share recent conversions of the same immutable clip.
+    transcode_cache: Mutex<wav::Cache>,
     /// Markdown conversions keyed by `dict\u0000word`. The databases are
     /// immutable and the conversion is the slowest thing this server does
     /// (~150 ms for a 237 KB entry), so a hit is pure win.
@@ -85,7 +86,7 @@ impl AppState {
             registry,
             auth,
             ffmpeg,
-            transcode_cache: Mutex::new(HashMap::new()),
+            transcode_cache: Mutex::new(wav::Cache::default()),
             md_cache: Mutex::new(HashMap::new()),
             gz_cache: Mutex::new(HashMap::new()),
         }
@@ -778,8 +779,7 @@ async fn serve_resource(st: &AppState, dict: Option<&str>, path: &str) -> Respon
             // definition already points at. Without one, or if the decode
             // fails, the stored bytes go out untouched and the UI explains.
             if st.ffmpeg.is_some() && undecodable_audio(path) {
-                let key = format!("res\u{0}{}\u{0}{}", dict.unwrap_or(""), path);
-                if let Ok(wav) = convert_audio(st, &key, bytes.clone()).await {
+                if let Ok(wav) = convert_audio(st, dict, path, bytes.clone()).await {
                     return wav_response(wav);
                 }
             }
@@ -800,7 +800,7 @@ async fn serve_resource(st: &AppState, dict: Option<&str>, path: &str) -> Respon
 
 /// The stored bytes behind a resource reference, or the 404 that explains why
 /// there are none. Shared by `/res`, the asset fallback and `/transcode`.
-fn resource_bytes(st: &AppState, dict: Option<&str>, path: &str) -> Result<Vec<u8>, Response> {
+fn resource_bytes(st: &AppState, dict: Option<&str>, path: &str) -> Result<Bytes, Response> {
     let candidates: Vec<&Arc<Dict>> = match dict {
         Some(name) => match st.registry.get(name) {
             None => {
@@ -839,7 +839,7 @@ fn resource_bytes(st: &AppState, dict: Option<&str>, path: &str) -> Result<Vec<u
 
     for res in &candidates {
         if let Some(bytes) = res.lookup_resource(path) {
-            return Ok(bytes.to_vec());
+            return Ok(Bytes::copy_from_slice(bytes));
         }
     }
     Err((
@@ -872,41 +872,39 @@ enum ConvertError {
 /// Decode stored audio into PCM WAV, memoized. Shared by `/res` (which converts
 /// transparently and falls back to the raw bytes on failure) and `/transcode`
 /// (which reports the failure).
-async fn convert_audio(st: &AppState, key: &str, input: Vec<u8>) -> Result<Arc<Vec<u8>>, ConvertError> {
+async fn convert_audio(
+    st: &AppState,
+    dict: Option<&str>,
+    path: &str,
+    input: Bytes,
+) -> Result<Bytes, ConvertError> {
     let Some(ffmpeg) = st.ffmpeg.clone() else {
         return Err(ConvertError::NoDecoder);
     };
-    if let Some(cached) = st.transcode_cache.lock().await.get(key) {
-        return Ok(cached.clone());
+    let key = format!("{}\u{0}{}", dict.unwrap_or(""), path);
+    if let Some(cached) = st.transcode_cache.lock().await.get(&key) {
+        return Ok(cached);
     }
     if input.len() > MAX_TRANSCODE_INPUT {
         return Err(ConvertError::TooLarge(input.len()));
     }
-    let key_owned = key.to_owned();
-    let decoded = tokio::task::spawn_blocking(move || run_ffmpeg(&ffmpeg, &input))
+    let decoded = tokio::task::spawn_blocking(move || wav::decode(&ffmpeg, &input))
         .await
-        .unwrap_or_else(|e| Err(format!("transcode task failed: {e}")));
-    match decoded {
-        Ok(wav) => {
-            let wav = Arc::new(wav);
-            st.transcode_cache
-                .lock()
-                .await
-                .insert(key_owned, wav.clone());
-            Ok(wav)
-        }
-        Err(detail) => Err(ConvertError::Undecodable(detail)),
-    }
+        .map_err(|e| ConvertError::Undecodable(format!("transcode task failed: {e}")))?
+        .map_err(ConvertError::Undecodable)?;
+    let wav = Bytes::from(decoded);
+    st.transcode_cache.lock().await.insert(key, wav.clone());
+    Ok(wav)
 }
 
-fn wav_response(wav: Arc<Vec<u8>>) -> Response {
+fn wav_response(wav: Bytes) -> Response {
     (
         [
             (header::CONTENT_TYPE, "audio/wav"),
             // The input is immutable, so the output is too.
             (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
-        (*wav).clone(),
+        wav,
     )
         .into_response()
 }
@@ -931,12 +929,11 @@ async fn transcode(
         )
             .into_response();
     }
-    let key = format!("{}\u{0}{}", q.dict.as_deref().unwrap_or(""), path);
     let input = match resource_bytes(&st, q.dict.as_deref(), &path) {
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
-    match convert_audio(&st, &key, input).await {
+    match convert_audio(&st, q.dict.as_deref(), &path, input).await {
         Ok(wav) => wav_response(wav),
         Err(ConvertError::NoDecoder) => (
             StatusCode::NOT_IMPLEMENTED,
@@ -954,44 +951,6 @@ async fn transcode(
         )
             .into_response(),
     }
-}
-
-fn run_ffmpeg(ffmpeg: &std::path::Path, input: &[u8]) -> Result<Vec<u8>, String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(ffmpeg)
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            "pipe:0",
-            "-f",
-            "wav",
-            "-c:a",
-            "pcm_s16le",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to start {}: {e}", ffmpeg.display()))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "ffmpeg stdin unavailable".to_owned())?;
-    stdin.write_all(input).map_err(|e| e.to_string())?;
-    drop(stdin);
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(stderr.trim().chars().take(300).collect());
-    }
-    if out.stdout.is_empty() {
-        return Err("ffmpeg produced no output".to_owned());
-    }
-    Ok(out.stdout)
 }
 
 async fn resource(

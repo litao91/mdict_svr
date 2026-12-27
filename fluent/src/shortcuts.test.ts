@@ -7,6 +7,7 @@ describe('reader shortcuts', () => {
   it.each([
     ['f', 'search'], ['k', 'search'], ['ArrowUp', 'previous'], ['ArrowDown', 'next'],
     ['[', 'back'], [']', 'forward'], ['Enter', 'copy'], ['/', 'help'],
+    ['d', 'saveWord'], ['b', 'savedWords'],
     ['=', 'larger'], ['-', 'smaller'], ['0', 'reset'],
   ])('handles Ctrl or Command with %s', (key, action) => {
     expect(shortcut({ ...ctrl, key })).toBe(action)
@@ -18,6 +19,16 @@ describe('reader shortcuts', () => {
     expect(shortcut({ ...ctrl, key: '+', shiftKey: true })).toBe('larger')
     expect(shortcut({ ...ctrl, key: 'H', shiftKey: true })).toBe('hover')
     expect(shortcut({ ...ctrl, key: 'h' })).toBeUndefined()
+  })
+
+  it('chooses recordings without taking over print or IME shortcuts', () => {
+    const play = { ...ctrl, ctrlKey: false, key: 'F8' }
+    expect(shortcut(play)).toBe('firstRecording')
+    expect(shortcut({ ...play, shiftKey: true })).toBe('secondRecording')
+    expect(shortcut({ ...play, isComposing: true })).toBeUndefined()
+    expect(shortcut({ ...play, ctrlKey: true })).toBeUndefined()
+    expect(shortcut({ ...play, altKey: true })).toBeUndefined()
+    expect(shortcut({ ...ctrl, key: 'p' })).toBeUndefined()
   })
 
   it('leaves text editing, composition and AltGr alone', () => {

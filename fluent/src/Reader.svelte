@@ -3,10 +3,15 @@
   import { bindings, shortcut } from './shortcuts'
   import Entry from './Entry.svelte'
   import { lookupURL, type Definition, type Section } from './reader'
+  import { readSaved, recentLookups, sameLookup, toggleWord, type Lookup } from './words'
 
   type DictInfo = { name: string; title: string; entries: number }
+  class ReaderError extends Error {}
+  class MissingEntry extends ReaderError {}
   const primary = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
   const defaultSize = 17
+  const savedKey = 'mdict.savedWords'
+  const savedSize = Number(localStorage.getItem('mdict.fontSize'))
   let help: HTMLDialogElement
   let { onLogout }: { onLogout: (clear?: boolean) => void } = $props()
 
@@ -14,7 +19,7 @@
   let dictionary = $state('')
   let hover = $state(localStorage.getItem('hover') === 'true')
   let original = $state(false)
-  let fontSize = $state(defaultSize)
+  let fontSize = $state(Number.isInteger(savedSize) && savedSize >= 12 && savedSize <= 32 ? savedSize : defaultSize)
   let menu = $state<'catalog' | 'settings' | null>(null)
   let input: HTMLInputElement
   let article: HTMLElement
@@ -23,9 +28,12 @@
   let current = $state('')
   let snapback = $state('')
   let suggestions = $state<string[]>([])
-  let recent = $state<string[]>([])
+  let recent = $state.raw<Lookup[]>([])
+  let saved = $state.raw<Lookup[]>(readSaved(localStorage.getItem(savedKey)))
+  let showingSaved = $state(false)
   let result = $state.raw<Definition>()
   let status = $state('Opening dictionary…')
+  let failure = $state<'catalog' | 'lookup' | 'missing'>()
   let notice = $state('')
   let position = $state(0)
   let last = $state(0)
@@ -38,8 +46,10 @@
     name: d.name, entries: d.entries,
     label: d.title?.trim() && d.title !== 'Title (No HTML code allowed)' ? d.title : d.name,
   })))
-  const words = $derived(!prefix.trim() ? recent :
-    result && !suggestions.includes(current) ? [current, ...suggestions] : suggestions)
+  const words = $derived(result && !suggestions.includes(current) ? [current, ...suggestions] : suggestions)
+  const selection = $derived({ word: current, dictionary })
+  const savedIndex = $derived(saved.findIndex(item => sameLookup(item, selection)))
+  const collection = $derived(showingSaved ? saved : !prefix.trim() ? recent : null)
 
   async function request<T>(route: string, signal: AbortSignal, params?: Record<string, string>): Promise<T> {
     if (params && dictionary) params = { ...params, dict: dictionary }
@@ -48,8 +58,14 @@
       onLogout()
       throw new Error('Sign in again to continue.')
     }
-    if (response.status === 404) throw new Error('No entry found. Try another dictionary.')
-    if (!response.ok) throw new Error('Unable to load the dictionary. Please try again.')
+    if (response.status === 404 && route === '/lookup') {
+      throw new MissingEntry('No entry found. Try another word or dictionary.')
+    }
+    if (response.status === 429) throw new ReaderError('Too many requests. Try again in a moment.')
+    if (response.status === 408 || response.status >= 500) {
+      throw new ReaderError(`Server temporarily unavailable (HTTP ${response.status}).`)
+    }
+    if (!response.ok) throw new ReaderError('Unable to load the dictionary. Please try again.')
     return response.json()
   }
 
@@ -79,6 +95,10 @@
     if (!entry) return
     try {
       const text = entry.text()
+      if (!text.trim()) {
+        notify('This entry has no text to copy.')
+        return
+      }
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(text)
       } else {
@@ -121,6 +141,7 @@
   }
 
   function restore(initial = false) {
+    if (!dictionaries.length) return
     const params = new URLSearchParams(location.search)
     const word = params.get('word')?.trim() || ''
     const name = params.get('dict') ?? (initial && !word ? localStorage.getItem('dictionary') : '')
@@ -136,19 +157,29 @@
     search(false, word)
   }
 
-  onMount(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    request<{ dictionaries: DictInfo[] }>('/dicts', signal).then(info => {
+  async function openCatalog() {
+    pending?.abort()
+    pending = new AbortController()
+    const { signal } = pending
+    status = 'Opening dictionary…'
+    failure = undefined
+    try {
+      const info = await request<{ dictionaries: DictInfo[] }>('/dicts', signal)
       if (signal.aborted) return
+      if (!info.dictionaries.length) throw new ReaderError('This server has no dictionaries.')
       dictionaries = info.dictionaries
       restore(true)
       void tick().then(() => input.focus())
-    }).catch(error => {
-      if (!signal.aborted) status = error.message
-    })
+    } catch (error) {
+      if (signal.aborted) return
+      status = error instanceof ReaderError ? error.message : 'Could not load the dictionary list. Check your connection.'
+      failure = 'catalog'
+    }
+  }
+
+  onMount(() => {
+    void openCatalog()
     return () => {
-      controller.abort()
       pending?.abort()
       suggesting?.abort()
       clearTimeout(suggestTimer)
@@ -158,10 +189,41 @@
 
   function selectDictionary(name: string) {
     menu = null
+    if (!dictionaries.length) return
     dictionary = name
     localStorage.setItem('dictionary', name)
     void reveal('sources')
     search(false, current || prefix.trim())
+  }
+
+  function reopen(item: Lookup) {
+    if (item.dictionary && !sources.some(source => source.name === item.dictionary)) {
+      notify('This dictionary is unavailable on the server.')
+      return
+    }
+    dictionary = item.dictionary
+    localStorage.setItem('dictionary', dictionary)
+    void reveal('sources')
+    openWord(item.word)
+  }
+
+  function toggleSavedList() {
+    menu = null
+    entry?.hidePreview()
+    showingSaved = !showingSaved
+    void reveal('words')
+  }
+
+  function saveWord(item: Lookup) {
+    const updated = toggleWord(saved, item)
+    try {
+      if (updated.length) localStorage.setItem(savedKey, JSON.stringify(updated))
+      else localStorage.removeItem(savedKey)
+      saved = updated
+      if (showingSaved) void reveal('words')
+    } catch {
+      notify('Could not update saved words in this browser.')
+    }
   }
 
   async function lookup(label: string) {
@@ -170,6 +232,8 @@
     const { signal } = pending
     current = label
     result = undefined
+    notice = ''
+    failure = undefined
     status = 'Searching…'
     article.scrollTop = 0
     saveRoute(label)
@@ -183,14 +247,17 @@
       if (signal.aborted) return
       result = data
       status = ''
-      recent = [label, ...recent.filter(word => word !== label)].slice(0, 50)
+      recent = recentLookups(recent, { word: label, dictionary })
       void reveal('words')
     } catch (error) {
-      if (!signal.aborted) status = (error as Error).message
+      if (signal.aborted) return
+      failure = error instanceof MissingEntry ? 'missing' : 'lookup'
+      status = error instanceof ReaderError ? error.message : 'Could not load this entry. Check your connection.'
     }
   }
 
   function search(live: boolean, exact = prefix.trim()) {
+    if (!dictionaries.length) return
     clearTimeout(suggestTimer)
     suggesting?.abort()
     pending?.abort()
@@ -198,6 +265,7 @@
     suggestions = []
     current = ''
     result = undefined
+    failure = undefined
     if (!typed) {
       status = ''
       saveRoute('')
@@ -224,7 +292,10 @@
     snapback = back
     prefix = label
     search(false)
-    if (!label) input.focus()
+    if (!label) {
+      showingSaved = false
+      input.focus()
+    }
   }
 
   function choose(label: string) {
@@ -235,6 +306,7 @@
 
   function type(event: Event) {
     prefix = input.value
+    showingSaved = false
     snapback = ''
     if (!(event instanceof InputEvent && event.isComposing)) search(true)
   }
@@ -260,6 +332,11 @@
 
   function zoom(delta: number) {
     fontSize = delta ? Math.max(12, Math.min(32, fontSize + delta)) : defaultSize
+    try {
+      localStorage.setItem('mdict.fontSize', String(fontSize))
+    } catch {
+      notify('Text size changed for this session only.')
+    }
   }
 
   function showHelp() {
@@ -279,13 +356,15 @@
     }
     if (document.querySelector('dialog[open]')) return
     if (action) {
+      if (action === 'saveWord' && !result) return
       // Let the browser navigate outside the app at the ends of its history.
       if ((action === 'back' && !position) || (action === 'forward' && position >= last)) return
       event.preventDefault()
-      if (event.repeat && ['hover', 'help', 'copy'].includes(action)) return
+      if (event.repeat && ['hover', 'help', 'copy', 'saveWord', 'savedWords', 'firstRecording', 'secondRecording'].includes(action)) return
       menu = null
       switch (action) {
         case 'search':
+          showingSaved = false
           input.focus()
           input.select()
           break
@@ -299,6 +378,10 @@
         case 'back': history.back(); break
         case 'forward': history.forward(); break
         case 'copy': void copy(); break
+        case 'saveWord': saveWord(selection); break
+        case 'savedWords': toggleSavedList(); break
+        case 'firstRecording': entry?.pronounce(0); break
+        case 'secondRecording': entry?.pronounce(1); break
         case 'hover': toggleHover(); break
         case 'larger': zoom(1); break
         case 'smaller': zoom(-1); break
@@ -312,7 +395,13 @@
       if (menu) {
         document.querySelector<HTMLButtonElement>('[aria-expanded=true]')?.focus()
         menu = null
-      } else openWord('')
+      } else if (!entry?.dismissMedia()) {
+        if (showingSaved) toggleSavedList()
+        else openWord('')
+      }
+    } else if (showingSaved && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      const item = saved[Math.max(0, savedIndex + (event.key === 'ArrowUp' ? -1 : 1))]
+      if (item) reopen(item)
     } else if (event.target === input && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
       const i = suggestions.indexOf(current)
       const label = suggestions[Math.max(0, i + (event.key === 'ArrowUp' ? -1 : 1))]
@@ -323,6 +412,8 @@
 </script>
 
 <svelte:window onpopstate={() => restore()} onkeydown={keydown}
+  onstorage={event => { if (event.key === savedKey || event.key === null) saved = readSaved(event.newValue) }}
+  onresize={() => { void reveal('sources'); void reveal('words') }}
   onpointerdown={event => { if (!(event.target as Element).closest('.menu, [aria-controls]')) menu = null }} />
 
 {#snippet dictionaryList(catalog: boolean)}
@@ -345,7 +436,12 @@
     <button id="next" title="Forward" aria-label="Forward" disabled={position >= last} onclick={() => history.forward()}>
       <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
     </button>
-    <div class="divider"></div>
+    <button id="saved" aria-pressed={showingSaved} aria-label="Saved words"
+      title={'Saved words in this browser (' + primary + '+B)'} onclick={toggleSavedList}>
+      <svg viewBox="0 0 24 24"><path d="M4 6q0-2 2-2h10M8 9q0-2 2-2h8q2 0 2 2v12l-6-4-6 4Z"/></svg>
+      <span>Saved</span>
+      {#if saved.length}<small>{saved.length}</small>{/if}
+    </button>
     <button id="smaller" title="Decrease text size" aria-label="Decrease text size" onclick={() => zoom(-1)}>A</button>
     <button id="larger" title="Increase text size" aria-label="Increase text size" onclick={() => zoom(1)}>A</button>
     <div class="divider"></div>
@@ -371,20 +467,67 @@
     </button>
   </nav>
   <main>
-    <aside aria-label="Suggested words">
-      {#if !prefix.trim() && words.length}<div id="recent">Recent Searches</div>{/if}
+    <aside class:reviewing={showingSaved} aria-label={showingSaved ? 'Saved words' : collection ? 'Recent searches' : 'Suggested words'}>
+      {#if collection && (showingSaved || collection.length)}
+        <div class="collection-title">
+          <span>{showingSaved ? 'Saved words' : 'Recent searches'}</span>
+          {#if showingSaved}
+            <button aria-label="Close saved words" title="Close (Esc)" onclick={toggleSavedList}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path class="dismiss" d="M6 6l12 12M6 18 18 6"/>
+                <path class="return" d="M20 12H4m7-7-7 7 7 7"/>
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+      {#if showingSaved && !saved.length}
+        <div class="empty-saved">
+          <svg viewBox="0 0 24 24"><path d="M5 5q0-2 2-2h10q2 0 2 2v16l-7-5-7 5Z"/></svg>
+          Choose Save beside a word to review it here.
+        </div>
+      {/if}
       <div id="words">
-        {#each words as label}
-          <button aria-current={current === label} onclick={() => choose(label)}><span>{label}</span></button>
-        {/each}
+        {#if collection}
+          {#each collection as item}
+            {@const source = item.dictionary || 'All'}
+            <div class="word-row" class:selected={sameLookup(selection, item)}>
+              <button class="reopen" title={item.word + ' · ' + source} aria-current={sameLookup(selection, item)}
+                onclick={() => reopen(item)}>
+                <span>{item.word}</span><small>{source}</small>
+              </button>
+              {#if showingSaved}
+                <button class="remove-saved" aria-label={'Remove ' + item.word + ' from ' + source}
+                  title="Remove from saved words" onclick={() => saveWord(item)}>
+                  <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg>
+                </button>
+              {/if}
+            </div>
+          {/each}
+        {:else}
+          {#each words as label}
+            <button aria-current={current === label} onclick={() => choose(label)}><span>{label}</span></button>
+          {/each}
+        {/if}
       </div>
     </aside>
     <article aria-label="Dictionary entry" bind:this={article} onscroll={() => entry?.hidePreview()}>
       {#if result}
         <Entry bind:this={entry} data={result} {current} {dictionary} {fontSize} {hover} {notify} {preview} {keydown}
-          follow={word => openWord(word, snapback || current)} />
+          saved={savedIndex >= 0} onSave={() => saveWord(selection)}
+          searchAll={() => selectDictionary('')} follow={word => openWord(word, snapback || current)} />
       {:else if status}
-        <div id="status" role="status">{status}</div>
+        <div id="status" role="status">
+          {#if failure && current}<h1>{current}</h1>{/if}
+          {status}
+          {#if failure === 'catalog'}
+            <button onclick={openCatalog}>Retry</button>
+          {:else if failure === 'lookup'}
+            <button onclick={() => lookup(current)}>Retry</button>
+          {:else if failure === 'missing' && dictionary}
+            <button onclick={() => selectDictionary('')}>Look up in All</button>
+          {/if}
+        </div>
       {:else}
         <div id="empty">
           <svg viewBox="0 0 24 24"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4Q16 3 12 6Zm0 0v15M5 8l4 1m-4 3 4 1"/></svg>
@@ -418,6 +561,7 @@
       {#each bindings as [label, keys]}
         <dt>{label}</dt><dd><kbd>{primary} + {keys}</kbd></dd>
       {/each}
+      <dt>First / second recording</dt><dd><kbd>F8 / Shift + F8</kbd></dd>
       <dt>Browse suggestions</dt><dd><kbd>↑ / ↓</kbd></dd>
       <dt>Exact lookup</dt><dd><kbd>Enter</kbd></dd>
       <dt>Close or clear</dt><dd><kbd>Esc</kbd></dd>

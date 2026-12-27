@@ -26,17 +26,27 @@ export function resourceURL(section: Section, item: Media) {
   return '/res/' + encodeURIComponent(section.name) + '/' + path
 }
 
-export function recordingLabel(section: Section, item: Media, index: number) {
-  const file = item.path.toLowerCase()
-  if (/(^|[/_])(uk|gb)([/_.]|$)/.test(file) || /^uk.*\.spx$/.test(file)) return 'UK'
-  if (/(^|[/_])us([/_.]|$)/.test(file) || (section.name === 'CALD4' && file.endsWith('.spx'))) return 'US'
-  if (item.label && item.label !== 'audio') return item.label
-  return section.audio.length === 1 ? '' : String(index + 1)
+export function recordingLabels({ name, audio }: Pick<Section, 'name' | 'audio'>) {
+  const counts = { UK: 0, US: 0 }
+  return audio.map((item, index) => {
+    const file = item.path.toLowerCase()
+    const parts = file.split(/[/_.]/)
+    const cambridge = name === 'CALD4' && file.endsWith('.spx')
+    const british = parts.includes('uk') || parts.includes('gb') || (cambridge && file.startsWith('uk'))
+    const region = british ? 'UK' : parts.includes('us') || cambridge ? 'US' : undefined
+    if (region) {
+      const count = ++counts[region]
+      return count === 1 ? region : region + ' ' + count
+    }
+    const label = item.label.trim()
+    if (label && label.toLowerCase() !== 'audio') return label
+    return audio.length === 1 ? 'Play' : 'Clip ' + (index + 1)
+  })
 }
 
 // Hover previews and clipboard text exclude the image and audio controls.
 export function plainText(sections: Section[]) {
-  return sections.map(section => {
+  return sections.filter(section => section.runs.some(run => run.text.trim())).map(section => {
     const heading = sections.length > 1
       ? [section.name, [section.pronunciation && '/' + section.pronunciation + '/', section.part]
           .filter(Boolean).join('  ')].filter(Boolean).join('\n') + '\n'

@@ -101,6 +101,14 @@ header { height: 56px; padding: 0 16px; flex: none }
 .brand img { width: 30px }
 .divider { height: 20px; width: 1px; background: #d1d5db; margin: 0 8px }
 header svg { width: 20px; height: 20px }
+#saved { padding: 0 8px; gap: 4px; margin-left: 4px }
+#saved svg { width: 18px; height: 18px }
+#saved small { font-size: 12px; color: var(--muted) }
+#saved[aria-pressed=true], #save-word[aria-pressed=true] { background: var(--tint); color: var(--accent) }
+@media (max-width: 774px) {
+  #saved span, #saved small { display: none }
+  #saved { padding: 0 }
+}
 #smaller { font-size: 13px; margin-left: auto }
 #larger { font-size: 19px }
 #options { margin-right: 12px }
@@ -126,7 +134,7 @@ nav { height: 42px; flex: none; padding: 0 12px; border-bottom: 1px solid var(--
 button span, #preview span, #preview strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 button[aria-current=true] { font-weight: 600 }
 #sources [aria-current=true] { color: var(--ink); background: none }
-#sources [aria-current=true]::after, #words [aria-current=true]::before {
+#sources [aria-current=true]::after, #words > [aria-current=true]::before {
   content: "";
   position: absolute;
   bottom: 0;
@@ -141,11 +149,25 @@ button[aria-current=true] { font-weight: 600 }
 .reader main { display: flex; flex: 1; min-height: 0 }
 aside, article, .menu { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain }
 aside { width: 208px; flex: none; padding: 8px; border-right: 1px solid var(--line); background: #f8f9fc }
-#recent { font-size: 12px; padding: 4px 8px; color: var(--muted) }
-#words button, .menu button { width: 100%; height: 32px; justify-content: flex-start; padding: 0 14px }
-#words button { position: relative; margin-bottom: 2px }
-#words [aria-current=true] { background: var(--tint) }
-#words [aria-current=true]::before { inset: 7px auto auto 0; width: 3px; height: 18px }
+#words > button, .menu button { width: 100%; height: 32px; justify-content: flex-start; padding: 0 14px }
+#words > button { position: relative; margin-bottom: 2px }
+#words > [aria-current=true] { background: var(--tint) }
+#words > [aria-current=true]::before { inset: 7px auto auto 0; width: 3px; height: 18px }
+.collection-title { height: 34px; padding-left: 8px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 4px }
+.collection-title svg, .remove-saved svg { color: var(--muted); width: 14px }
+.collection-title .return { display: none }
+.empty-saved { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; margin: 16px 12px; color: var(--muted) }
+.empty-saved svg { color: var(--accent); width: 26px; height: 26px }
+.word-row { display: flex; align-items: center; border-radius: 6px; padding-right: 4px }
+.word-row:hover { background: var(--hover) }
+.word-row.selected { background: var(--tint) }
+.word-row .reopen { height: 52px; min-width: 0; flex: 1; flex-direction: column; align-items: start; padding: 0 8px 0 12px }
+.reopen:hover:enabled { background: transparent }
+.reopen span, .reopen small { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.reopen span { font-weight: 600 }
+.reopen small { color: var(--muted); font-weight: 400; font-size: 12px }
+.remove-saved { min-width: 28px; height: 28px }
+.remove-saved:hover:enabled { background: white }
 article { flex: 1; min-width: 0; background: white; padding: 26px 34px; overflow-wrap: anywhere }
 #empty, #status {
   display: flex;
@@ -159,36 +181,95 @@ article { flex: 1; min-width: 0; background: white; padding: 26px 34px; overflow
   color: var(--muted);
 }
 #empty svg { width: 52px; height: 52px; color: var(--accent) }
-#empty h1 { font-size: 22px; color: var(--ink); font-weight: 600 }
+#empty h1, #status h1 { font-size: 22px; color: var(--ink); font-weight: 600 }
+#status h1 { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#status button { padding: 0 12px; font-size: 13px; font-weight: 600; color: var(--accent); background: var(--tint) }
+#status button:hover { background: #cfe5fc }
 #result { font-size: var(--size) }
 .head { gap: 16px; flex-wrap: wrap }
+.entry-heading { display: flex; gap: 8px; align-items: start }
+.entry-heading .head { min-width: 0; flex: 1 }
+#save-word { flex: none; height: 30px; gap: 4px; padding: 0 8px; font-size: 13px; color: var(--muted); margin-top: max(0px, (var(--size) * 2.35 - 30px) / 2) }
+#save-word[aria-pressed=true] svg { fill: currentColor }
 #headword { font-size: 1.88em; line-height: 1.25 }
 #ipa { font-size: 1.06em }
 #ipa:empty, #ipa:has(.pronunciation:empty), .illustrations:empty { display: none }
-.pronunciation { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); vertical-align: middle }
+.pronunciation { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); vertical-align: middle }
+.pronunciation.additional { display: flex; margin-top: 8px }
 .pronunciation button { height: 30px; min-width: 30px; max-width: 100% }
 .phonetics { margin-right: 4px; color: var(--accent) }
 .phonetics:hover { text-decoration: underline }
 .recording { gap: 4px; background: var(--tint); padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--accent) }
 .recording span:empty { display: none }
 .recording:hover:enabled { background: #cfe5fc }
-.pronunciation .playing { color: white; background: var(--accent) }
+.more-recordings { padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--accent) }
+.pronunciation .recording.playing { color: white; background: var(--accent) }
+.phonetics.playing { text-decoration: underline }
+.recording-error { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 14px }
+.recording-error span { flex: 1; min-width: 0; color: #943321 }
+.recording-error .retry { background: var(--tint); color: var(--accent); font-weight: 600; padding: 0 8px }
+.recording-error .retry:hover { background: #cfe5fc }
+.audio-only { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 14px; margin-top: 16px }
+.audio-only button { color: var(--accent); font-weight: 600; padding: 0 8px }
 .sense { display: flow-root }
-.sense + .sense { margin-top: 1.5em }
+.sense + .sense { margin-top: 1.5em; border-top: 1px solid var(--line); padding-top: 1em }
+.source-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px }
+.sense:has(.source-name) .illustrations, .sense:has(.source-name) .entry-text { margin-top: 14px }
 .illustrations { float: right; display: grid; gap: 12px; width: min(33%, 190px); margin: 0 0 16px 24px }
+.illustrations:not(:has(button:not([hidden]))) { display: none }
 .illustrations button { background: white; height: auto; min-width: 0; border: 1px solid var(--line); padding: 6px; border-radius: 8px; cursor: zoom-in }
 .illustrations button:hover:enabled { border-color: var(--accent); background: white }
 .illustrations img { display: block; width: 100%; max-height: 200px; object-fit: contain }
-#lightbox { padding: 40px 16px 16px; background: white; border: none; border-radius: 12px; max-width: 94vw; max-height: 94dvh; cursor: zoom-out }
-#lightbox::backdrop { background: rgb(14 26 42 / 65%) }
-#lightbox img { display: block; width: min(680px, 84vw); max-height: 78dvh; object-fit: contain }
-#lightbox button { position: absolute; right: 4px; top: 4px }
-@media (max-width: 540px) {
-  .illustrations { float: none; width: 100%; margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)) }
+#definition { container-type: inline-size }
+@container (width < 33em) {
+  .illustrations { float: none; width: 100%; margin: 0 0 12px; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)) }
   .illustrations img { max-height: 152px }
 }
-#part:not(:empty) { font-size: .82em; margin-top: 12px; color: var(--accent); font-weight: 600 }
-#definition { margin-top: 17px; padding-bottom: 32px; line-height: 1.53; white-space: pre-wrap; cursor: pointer }
+/* Illustration viewer */
+#lightbox {
+  padding: 0;
+  width: min(1160px, 94vw);
+  height: min(820px, 94dvh);
+  border: none;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px #17203733;
+  color: var(--ink);
+  background: white;
+  overflow: hidden;
+}
+#lightbox[open] { display: flex; flex-direction: column }
+#lightbox::backdrop { background: rgb(16 25 38 / 72%) }
+.gallery-bar, .gallery-title, .gallery-zoom, .gallery-nav { display: flex; align-items: center }
+.gallery-bar { padding: 7px 8px 7px 16px; gap: 8px; flex: none }
+.gallery-title { gap: 8px; min-width: 0; flex: 1 }
+.gallery-title > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.gallery-title span { color: var(--muted) }
+.gallery-zoom button { font-size: 19px }
+.gallery-zoom button:nth-child(2) { font-size: 12px; width: 54px }
+.gallery-nav { gap: 4px; font-variant-numeric: tabular-nums }
+.gallery-image {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+  flex: 1;
+  margin: 0 16px 16px;
+  user-select: none;
+  touch-action: none;
+  cursor: zoom-out;
+}
+.gallery-image.zoomed { cursor: grab }
+.gallery-image.dragging { cursor: grabbing }
+.gallery-image img { flex: none; max-width: 100%; max-height: 100%; pointer-events: none }
+@media (max-width: 560px) {
+  .gallery-bar { gap: 2px; padding: 6px 8px; flex-wrap: wrap; justify-content: space-between }
+  .gallery-title { order: -2; flex-basis: calc(100% - 46px); padding-left: 6px }
+  .gallery-close { order: -1 }
+  .gallery-image { margin: 0 8px 8px }
+}
+.part { font-size: .82em; margin-top: 12px; color: var(--accent); font-weight: 600 }
+#definition { margin-top: 17px; padding-bottom: 32px; line-height: 1.53 }
+.entry-text { white-space: pre-wrap; cursor: pointer }
 #definition .bold { font-weight: 600 }
 #definition .italic { font-style: italic; color: var(--muted) }
 #definition a { color: var(--accent); text-decoration: none }
@@ -230,14 +311,30 @@ iframe { display: block; width: 100%; border: 0 }
   nav { padding: 0 6px }
   .reader main { flex-direction: column }
   aside { width: auto; border: none; padding: 0; display: flex; align-items: center; overflow-x: auto; scrollbar-width: none }
-  #recent { white-space: nowrap }
+  .collection-title { flex: none; padding: 0 4px 0 12px; margin: 0; font-size: 12px }
+  .word-row { width: 152px; flex: none }
+  .reviewing .collection-title { padding: 0 0 0 4px }
+  .reviewing .collection-title span, .collection-title .dismiss { display: none }
+  .collection-title .return { display: inline }
+  .collection-title svg { width: 18px }
+  .reviewing #words { overflow-x: auto; scrollbar-width: none }
+  .reviewing .word-row { width: min(168px, (100vw - 58px) / 2) }
+  .empty-saved { flex: 1; min-width: 130px; font-size: 12px; margin: 6px 8px; text-align: left }
+  .empty-saved svg, #save-word span { display: none }
   #words { display: flex }
   #words:not(:empty) { padding: 5px 8px; gap: 4px }
-  #words button { width: auto; max-width: 180px; margin: 0 }
+  #words > button { width: auto; max-width: 180px; margin: 0 }
   article { padding: 20px }
   #settings { top: 42px; right: 12px }
   #catalog { top: 132px; max-height: calc(100dvh - 144px) }
   #login { padding: 20px }
+}
+@media (min-width: 380px) and (max-width: 700px) {
+  #saved span { display: inline }
+  #saved { padding: 0 4px; font-size: 13px }
+}
+@media (max-width: 336px) {
+  .brand { font-size: 0; gap: 0 }
 }
 /* Keyboard reference */
 #show-shortcuts kbd, #shortcuts kbd {

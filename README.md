@@ -70,12 +70,26 @@ reloading the page. Leave out `dict` to search all dictionaries.
   suggestions or press **Enter** to look up exactly what you typed.
 - Click a word in a definition to follow it. The blue return arrow takes you
   back to your search. **Esc** clears the search and shows recent entries.
+- Select **Save** beside a word, then **Saved** in the toolbar to review
+  saved entries. Each entry reopens in its original dictionary. Select
+  **×** on a row to remove it. Saved words and text size stay in this
+  browser for this server, including after sign-out. Anyone who signs in
+  with the same browser profile can see those words.
+- If a lookup fails temporarily, **Retry** requests the same entry and
+  keeps your search text. If a word is missing from one dictionary,
+  **Look up in All** searches the other dictionaries too.
 - Open **Options** (the sliders icon) and turn on **Hover lookup** to preview
   a word without leaving the entry. The same menu lets you copy a definition,
   view the publisher's **Original entry**, or sign out.
-- Click an illustration to enlarge it. Click the phonetic spelling to hear the
-  first available recording, or choose a speaker button for a specific
-  pronunciation, such as **UK** or **US**.
+- Click an illustration to open the gallery. Use the arrows to browse pictures
+  for this word across dictionaries in **All**. Zoom with the mouse wheel, a
+  pinch, or **+** and **−**, then drag to inspect details. Press **0** to fit
+  the picture or **Esc** to return to the entry.
+- Click the phonetic spelling to hear the first recording, or choose a speaker
+  button such as **UK** or **US**. **+N more** reveals additional recordings.
+  Click the same recording again or press **Esc** to stop it. If a recording
+  fails, **Retry** plays the same clip again. **Esc** dismisses the error
+  and keeps the current word open.
 
 ## Keyboard shortcuts
 
@@ -91,10 +105,13 @@ reader is open.
 | Ctrl+↑ / Ctrl+↓ | Switch to the previous or next dictionary, including **All** |
 | Ctrl+[ / Ctrl+] | Move back or forward in history |
 | Ctrl+Enter | Copy the definition |
+| Ctrl+D | Save or remove the current entry |
+| Ctrl+B | Show or hide saved words |
+| F8 / Shift+F8 | Play or stop the first / second recording in the reader |
 | Ctrl+Shift+H | Toggle hover lookup |
 | Ctrl++ / Ctrl+− | Increase or decrease the definition text size |
 | Ctrl+0 | Reset the definition text size |
-| Esc | Close the open panel or clear the search |
+| Esc | Close a panel, stop audio, collapse recordings or clear the search |
 
 ## Import dictionaries
 
@@ -156,6 +173,10 @@ shows media when the entry references files present in its resource store.
 `--ffmpeg /path/to/ffmpeg`, then `MDICT_FFMPEG`, then `PATH`. When
 `GET /dicts` reports `"transcode": true`, the server can convert Speex to WAV
 on demand. MP3 playback works without FFmpeg.
+
+The server fills in the WAV lengths before returning the recording so players
+can read its duration. The resource and transcode routes share an in-memory
+cache of up to 512 recently played WAVs or 32 MiB, whichever comes first.
 
 ## Manage access
 
