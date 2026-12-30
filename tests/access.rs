@@ -114,10 +114,15 @@ async fn token_and_session_access() {
         assert_eq!(call(&app, "GET", path, &token, "").await.status(), 200);
     }
     assert_eq!(call(&app, "POST", "/register", "", "").await.status(), 401);
-    assert_eq!(
-        call(&app, "POST", "/session", "invalid", "").await.status(),
-        401
-    );
+    for path in [
+        "/session",
+        "/session?remember=true",
+        "/session?remember=false",
+    ] {
+        let denied = call(&app, "POST", path, "invalid", "").await;
+        assert_eq!(denied.status(), 401);
+        assert!(!denied.headers().contains_key(header::SET_COOKIE));
+    }
     assert_eq!(call(&app, "DELETE", "/session", "", "").await.status(), 401);
     let query = format!("/lookup?word=cat&token={token}");
     assert_eq!(call(&app, "GET", &query, "", "").await.status(), 401);
@@ -152,11 +157,20 @@ async fn token_and_session_access() {
         );
     }
 
-    for logout in [true, false] {
-        let login = call(&app, "POST", "/session", &token, "").await;
+    for (path, max_age, logout) in [
+        ("/session", Some("Max-Age=43200"), true),
+        ("/session?remember=false", None, true),
+        ("/session?remember=true", Some("Max-Age=2592000"), false),
+    ] {
+        let login = call(&app, "POST", path, &token, "").await;
         assert_eq!(login.status(), 204);
         let value = login.headers()[header::SET_COOKIE].to_str().unwrap();
         assert!(!value.contains(&token));
+        assert_eq!(
+            value.split("; ").find(|part| part.starts_with("Max-Age=")),
+            max_age
+        );
+        assert!(!value.contains("Expires="));
         for flag in ["HttpOnly", "Secure", "SameSite=Strict"] {
             assert!(value.contains(flag));
         }
@@ -262,7 +276,7 @@ async fn remote_browser_sessions_follow_the_login_origin() {
         ("http://192.0.2.10:8080", "mdict-http", false),
         ("https://dictionary.example", "__Host-mdict", true),
     ] {
-        let post = Request::post("/session")
+        let post = Request::post("/session?remember=true")
             .header(header::ORIGIN, origin)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
@@ -273,6 +287,7 @@ async fn remote_browser_sessions_follow_the_login_origin() {
         assert!(set.starts_with(&format!("{name}=")));
         assert_eq!(set.contains("; Secure"), secure);
         assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict"));
+        assert!(set.contains("Max-Age=2592000"));
         assert!(!set.contains("Domain="));
         let cookie = set.split(';').next().unwrap();
         assert_eq!(call(&app, "GET", "/health", "", cookie).await.status(), 200);

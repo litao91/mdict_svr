@@ -1,0 +1,50 @@
+name: Desktop client
+on:
+  push:
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'build_support/**'
+      - 'mdict_client/**'
+      - 'src/**'
+  pull_request:
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'build_support/**'
+      - 'mdict_client/**'
+      - 'src/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test --locked -p mdict_client -p mdict-hover
+      - if: runner.os == 'Windows'
+        run: cargo build --locked --release -p mdict_client
+      - if: runner.os == 'macOS'
+        run: ./mdict_client/packaging/macos.sh
+      - name: Verify the embedded Git revision
+        shell: bash
+        run: |
+          version=$(./target/release/mdict_client --version)
+          echo "$version"
+          [[ "$version" == "mdict_client "*"(${GITHUB_SHA})" ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MDict-${{ runner.os }}
+          path: ${{ runner.os == 'Windows' && 'target/release/mdict_client.exe' || 'target/release/MDict-macOS.zip' }}
+          if-no-files-found: error

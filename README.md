@@ -6,11 +6,12 @@ read-only `.qmd` files. One server can search several dictionaries and serve
 their illustrations and pronunciation recordings.
 
 The built-in Fluent reader is a Svelte 5 single-page app for desktop and
-mobile. The [native Windows and macOS client](https://github.com/litao91/mdict_client)
-uses the same API. Both require a token issued on the server. There is no
-registration page.
+mobile. The [Windows and macOS client](mdict_client/README.md)
+and the [native Android app](android/README.md) use the same API. All clients
+require a token issued on the server. There is no registration page.
 
-[Quick start](#quick-start) · [Import dictionaries](#import-dictionaries) ·
+[Quick start](#quick-start) · [Desktop app](#desktop-app) ·
+[Import dictionaries](#import-dictionaries) ·
 [Images and audio](#images-and-audio) · [HTTP API](#http-api) ·
 [Full reference](docs/API.md)
 
@@ -56,8 +57,34 @@ mdict_svr serve --db ./data --addr 127.0.0.1:8080
 ```
 
 Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) and paste the token.
-For the native client, enter `http://127.0.0.1:8080` as the endpoint, paste the
+By default, **Keep me signed in for 30 days** lets you reopen the reader
+without pasting the token again. Clear the checkbox on a shared device.
+For the desktop client, enter `http://127.0.0.1:8080` as the endpoint, paste the
 token, and select **Connect**.
+
+On Android 8.0 or newer, [make the server reachable from the phone](#connect-from-another-device)
+and [connect the Android app](android/README.md#connect-a-phone). You can
+also send selected text from other apps to MDict for a lookup.
+
+## Desktop app
+
+The native Rust and GPUI reader now lives in [`mdict_client/`](mdict_client/).
+The standalone `litao91/mdict_client` repository is deprecated. Use this
+checkout for desktop development, issues and releases. Existing preferences,
+saved words and credentials keep their original storage locations.
+
+Install the [desktop build prerequisites](mdict_client/README.md#build-and-start-the-client)
+for your platform. With the server running, start the reader from the repository
+root in a second terminal.
+
+```sh
+cargo run --locked -p mdict_client
+```
+
+Use `cargo build --locked --release -p mdict_client` for the Windows executable
+or `./mdict_client/packaging/macos.sh` for the macOS app bundle. Both put
+their outputs in `target/release/`. See the [desktop guide](mdict_client/README.md)
+for hover lookup, keyboard shortcuts, media and saved words.
 
 ## Use the web reader
 
@@ -190,7 +217,12 @@ mdict_svr token list
 
 Run `mdict_svr token revoke <ID>` with the ID from `token list`. Revocation
 also ends that token's browser sessions. Signing out ends only the current
-browser session. Sessions expire after 12 hours.
+browser session.
+
+The web reader remembers your sign-in using an `HttpOnly` session cookie.
+It never saves the CLI token in browser storage. A remembered session lasts
+30 days from sign-in. With the checkbox cleared, the cookie lasts for the
+browser session and the server expires it after 12 hours at most.
 
 The CLI and server use an embedded Turso database at `./mdict-auth.db` in the
 working directory. Keep the database and its sidecar files in a private local
@@ -214,7 +246,7 @@ mdict_svr serve --db ./data --addr 0.0.0.0:8080
 ```
 
 Use the server's actual address, for example `http://192.168.1.20:8080`,
-in the browser or desktop client. Remote HTTP works directly. **HTTP sends
+in the browser, desktop client or Android app. Remote HTTP works directly. **HTTP sends
 tokens and session cookies without encryption.** Use an HTTPS reverse proxy
 on untrusted networks and preserve the browser's `Origin` header.
 
@@ -267,6 +299,12 @@ response examples, content negotiation, and multi-dictionary queries.
 
 ## Development
 
+The root Cargo package is the server. Plain `cargo build`, `cargo run` and
+`cargo test` at the repository root use that package and do not require
+desktop libraries. The server, desktop reader and its `mdict-hover` helper
+share one `Cargo.lock`. Both executables report the same repository revision
+with `--version`.
+
 ### Develop the Fluent reader
 
 The server embeds the [Fluent Svelte components](fluent/src/) as compiled
@@ -297,6 +335,11 @@ cargo build --release --locked
 cargo test --locked
 (cd fluent && npm test && npm run check)
 ```
+
+With the desktop prerequisites installed, run `cargo test --workspace --locked`
+to include the desktop and hover tests. The client test starts a local server
+with a temporary dictionary and token. It does not read your `./data` or
+authentication database.
 
 The [browser tests](fluent/scripts/verify-fluent.mjs) use a running server
 with CALD4, OALD9 and their resource files. They exercise sign-in, shared

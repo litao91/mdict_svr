@@ -4,6 +4,7 @@
   let { connected }: { connected: () => void } = $props()
   let token = $state('')
   let reveal = $state(false)
+  let remember = $state(true)
   let busy = $state(false)
   let message = $state('')
   let input: HTMLInputElement
@@ -15,7 +16,7 @@
     busy = true
     message = ''
     try {
-      const response = await fetch('/session', {
+      const response = await fetch('/session?remember=' + remember, {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token.trim() },
       })
@@ -54,9 +55,20 @@
         <input id="token" type={reveal ? 'text' : 'password'} placeholder="Paste your access token"
           required autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="message"
           bind:this={input} bind:value={token} aria-invalid={!!message} oninput={() => message = ''}>
+        <button id="reveal" type="button" aria-label="Show access token" aria-pressed={reveal}
+          title={reveal ? 'Hide access token' : 'Show access token'} onclick={() => reveal = !reveal}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/>
+            <circle cx="12" cy="12" r="3"/>
+            {#if reveal}<path d="m3 3 18 18"/>{/if}
+          </svg>
+        </button>
       </div>
-      <label class="check"><input type="checkbox" id="reveal" bind:checked={reveal}>Show access token</label>
       <div id="message" role="alert">{message}</div>
+      <label class="check">
+        <input type="checkbox" id="remember" bind:checked={remember} disabled={busy}>
+        Keep me signed in for 30 days
+      </label>
       {#if location.protocol === 'http:'}<small>HTTP sends your token without encryption.</small>{/if}
       <button type="submit" disabled={busy}>Connect</button>
     </form>

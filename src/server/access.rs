@@ -1,7 +1,7 @@
 use super::AppState;
-use crate::auth::SESSION_SECONDS;
+use crate::auth::{REMEMBERED_SESSION_SECONDS, SESSION_SECONDS};
 use axum::{
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
@@ -14,24 +14,33 @@ use std::sync::Arc;
 const SECURE_COOKIE: &str = "__Host-mdict";
 const HTTP_COOKIE: &str = "mdict-http";
 
-fn session_cookie(name: &str, value: &str, lifetime: i64) -> String {
+fn session_cookie(name: &str, value: &str, max_age: Option<i64>) -> String {
     let secure = if name == SECURE_COOKIE {
         "; Secure"
     } else {
         ""
     };
-    format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict{secure}; Max-Age={lifetime}")
+    let mut cookie = format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict{secure}");
+    if let Some(seconds) = max_age {
+        cookie.push_str(&format!("; Max-Age={seconds}"));
+    }
+    cookie
 }
 
-fn session_response(headers: &HeaderMap, name: &str, value: &str, lifetime: i64) -> Response {
-    let set = session_cookie(name, value, lifetime);
+fn session_response(
+    headers: &HeaderMap,
+    name: &str,
+    value: &str,
+    max_age: Option<i64>,
+) -> Response {
+    let set = session_cookie(name, value, max_age);
     let mut response = (StatusCode::NO_CONTENT, [(header::SET_COOKIE, set)]).into_response();
     // A browser can send both cookies on HTTPS. Clear the HTTP cookie too
     // so an older session cannot silently sign the reader back in.
     if name == SECURE_COOKIE && cookie(headers, HTTP_COOKIE).is_some() {
         response.headers_mut().append(
             header::SET_COOKIE,
-            HeaderValue::from_str(&session_cookie(HTTP_COOKIE, "", 0)).unwrap(),
+            HeaderValue::from_str(&session_cookie(HTTP_COOKIE, "", Some(0))).unwrap(),
         );
     }
     response
@@ -166,11 +175,26 @@ pub(super) async fn require_access(
     }
 }
 
-async fn login(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+#[derive(serde::Deserialize)]
+struct LoginOptions {
+    remember: Option<bool>,
+}
+
+async fn login(
+    State(st): State<Arc<AppState>>,
+    Query(options): Query<LoginOptions>,
+    headers: HeaderMap,
+) -> Response {
     let Some(token) = bearer(&headers) else {
         return unauthorized();
     };
-    match st.auth.start_session(token).await {
+    // Keep the original 12-hour cookie for clients that omit the option.
+    let (lifetime, max_age) = match options.remember {
+        Some(true) => (REMEMBERED_SESSION_SECONDS, Some(REMEMBERED_SESSION_SECONDS)),
+        Some(false) => (SESSION_SECONDS, None),
+        None => (SESSION_SECONDS, Some(SESSION_SECONDS)),
+    };
+    match st.auth.start_session_for(token, lifetime).await {
         Ok(Some(value)) => {
             // A TLS proxy can forward over HTTP. Use the browser's origin
             // on the login POST and keep the secure default if it is absent.
@@ -178,7 +202,7 @@ async fn login(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response 
                 .get(header::ORIGIN)
                 .is_some_and(|origin| origin.as_bytes().starts_with(b"http://"));
             let name = if http { HTTP_COOKIE } else { SECURE_COOKIE };
-            session_response(&headers, name, &value, SESSION_SECONDS)
+            session_response(&headers, name, &value, max_age)
         }
         Ok(None) => unauthorized(),
         Err(err) => unavailable(err),
@@ -190,7 +214,7 @@ async fn logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response
         return unauthorized();
     };
     match st.auth.end_session(value).await {
-        Ok(true) => session_response(&headers, name, "", 0),
+        Ok(true) => session_response(&headers, name, "", Some(0)),
         Ok(false) => unauthorized(),
         Err(err) => unavailable(err),
     }

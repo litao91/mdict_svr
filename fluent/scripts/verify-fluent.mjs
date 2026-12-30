@@ -3,13 +3,81 @@
  * CALD4 and OALD9. Use a fresh browser context and the real sign-in form.
  */
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
 
 const base = process.env.BASE ?? 'http://127.0.0.1:8080'
 const token = process.env.MDICT_TOKEN
 if (!token) throw new Error('Set MDICT_TOKEN to a CLI-issued token for the test server.')
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+const launch = { executablePath: process.env.CHROMIUM_PATH }
+const signIn = async page => {
+  await page.fill('#token', token)
+  await page.click('#login button[type=submit]')
+}
+
+async function sessionCookie(page) {
+  const cookies = await page.context().cookies(base)
+  return cookies.find(c => c.name === 'mdict-http' || c.name === '__Host-mdict')
+}
+
+// A new process with the same profile exercises real cookie persistence.
+const profile = await mkdtemp(join(tmpdir(), 'mdict-profile-'))
+async function withProfile(run) {
+  const context = await chromium.launchPersistentContext(profile, launch)
+  try {
+    await run(await context.newPage())
+  } finally {
+    await context.close()
+  }
+}
+
+try {
+  await withProfile(async page => {
+    await page.goto(new URL('/login', base).href)
+    assert.equal(await page.isChecked('#remember'), true)
+    await page.fill('#token', 'invalid')
+    await page.click('#reveal')
+    assert.equal(await page.getAttribute('#token', 'type'), 'text')
+    await page.click('#reveal')
+    assert.equal(await page.getAttribute('#token', 'type'), 'password')
+    await page.press('#token', 'Enter')
+    await page.waitForSelector('#message:not(:empty)')
+    assert.ok(!await sessionCookie(page))
+    await signIn(page)
+    await page.waitForSelector('#word')
+    const cookie = await sessionCookie(page)
+    assert.ok(cookie?.httpOnly && cookie.sameSite === 'Strict')
+    assert.ok(cookie.expires > Date.now() / 1000 + 29 * 86400)
+    assert.ok(!cookie.value.includes(token))
+    assert.equal(await page.evaluate(secret => [localStorage, sessionStorage]
+      .some(store => JSON.stringify(store).includes(secret)), token), false)
+  })
+  await withProfile(async page => {
+    await page.goto(new URL('/login?word=apple&dict=CALD4', base).href)
+    await page.waitForFunction(() => document.getElementById('headword')?.textContent === 'apple')
+    assert.equal(new URL(page.url()).searchParams.get('dict'), 'CALD4')
+    await page.click('#options')
+    await page.click('#logout')
+    await page.waitForSelector('#token')
+    assert.ok(!await sessionCookie(page))
+    await page.uncheck('#remember')
+    await signIn(page)
+    await page.waitForSelector('#word')
+    assert.equal((await sessionCookie(page)).expires, -1)
+  })
+  await withProfile(async page => {
+    await page.goto(new URL('/', base).href)
+    assert.equal(await page.inputValue('#token'), '')
+  })
+  console.log('Fluent passed remembered sign-in, sign-out and session-only access across restarts')
+} finally {
+  await rm(profile, { recursive: true, force: true })
+}
+
+const browser = await chromium.launch(launch)
 try {
   for (const width of [980, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width === 390 })
@@ -20,10 +88,6 @@ try {
     page.on('request', req => {
       if (req.isNavigationRequest() && req.frame() === page.mainFrame()) documents.push(req.url())
     })
-    const login = async () => {
-      await page.fill('#token', token)
-      await page.click('#login button[type=submit]')
-    }
     const entry = async (word, dict) => {
       await page.waitForFunction(expected => document.getElementById('headword')?.textContent === expected, word)
       const url = new URL(page.url())
@@ -40,7 +104,7 @@ try {
     assert.equal(new URL(page.url()).pathname, '/login')
     documents.length = 0
     await page.route('**/dicts', route => route.abort(), { times: 1 })
-    await login()
+    await signIn(page)
     const status = page.locator('#status')
     const retryLookup = status.getByRole('button', { name: 'Retry', exact: true })
     await retryLookup.click()
@@ -258,7 +322,7 @@ try {
     await page.waitForSelector('#token')
     assert.equal(new URL(page.url()).pathname, '/login')
     assert.equal((await page.request.get(new URL('/dicts', base).href)).status(), 401)
-    await login()
+    await signIn(page)
     await page.fill('#word', 'ice cream')
     await entry('ice cream', 'OALD9')
     assert.deepEqual(documents, [], 'Sign-out and sign-in should stay in the app')

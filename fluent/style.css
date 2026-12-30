@@ -78,10 +78,12 @@ svg {
 #login p { color: var(--muted); margin-bottom: 12px; text-align: center }
 #login label[for=token] { margin-top: 4px }
 #login small { font-size: 12px; color: var(--muted) }
+#reveal { color: var(--muted); margin-right: -8px; height: 30px }
+#reveal[aria-pressed=true] { color: var(--accent) }
 #message { color: #9e332b }
 #message:empty { display: none }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 4px; cursor: pointer }
-#reveal { width: 15px; height: 15px; accent-color: var(--accent) }
+.check input { flex: none; width: 15px; height: 15px; accent-color: var(--accent) }
 #login button[type=submit] {
   align-self: flex-end;
   font-size: 13px;
@@ -335,6 +337,7 @@ iframe { display: block; width: 100%; border: 0 }
 }
 @media (max-width: 336px) {
   .brand { font-size: 0; gap: 0 }
+  #login h1 { font-size: 18px }
 }
 /* Keyboard reference */
 #show-shortcuts kbd, #shortcuts kbd {

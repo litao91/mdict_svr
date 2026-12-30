@@ -61,8 +61,10 @@ HTTPS and requests without an origin retain the `Secure` cookie named
 | Request | Behavior |
 | --- | --- |
 | `GET /` | Search page. Without a session or authorization header, redirects to `/login` with `303`, preserving only the `word` and `dict` parameters. |
-| `GET /login` | Public sign-in page. Its stylesheet, illustration and sign-in script are public. |
-| `POST /session` | Requires a bearer token. Returns `204` with a new 12-hour `HttpOnly`, `SameSite=Strict` cookie. |
+| `GET /login` | Public sign-in page. An active browser session opens the reader automatically, preserving `word` and `dict`. |
+| `POST /session` | Requires a bearer token. Returns `204` with an `HttpOnly`, `SameSite=Strict` session cookie. The default lifetime is 12 hours. |
+| `POST /session?remember=true` | Persists the cookie and server session for 30 days from sign-in. The web reader selects this by default. |
+| `POST /session?remember=false` | Sets a browser session cookie without `Max-Age` or `Expires`. The server enforces a 12-hour limit. |
 | `DELETE /session` | Requires a valid session cookie. Invalidates the browser session and clears its cookie. Returns `204`. The CLI token remains valid. |
 
 The server stores SHA-256 digests of random tokens and session IDs. It checks

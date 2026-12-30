@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use turso::{Builder, Connection, Database};
 
 pub const SESSION_SECONDS: i64 = 12 * 60 * 60;
+pub(crate) const REMEMBERED_SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 pub struct AuthStore(Database);
 
@@ -91,6 +92,14 @@ impl AuthStore {
     }
 
     pub async fn start_session(&self, token: &str) -> Result<Option<String>> {
+        self.start_session_for(token, SESSION_SECONDS).await
+    }
+
+    pub(crate) async fn start_session_for(
+        &self,
+        token: &str,
+        lifetime: i64,
+    ) -> Result<Option<String>> {
         if !self.valid_token(token).await? {
             return Ok(None);
         }
@@ -105,7 +114,7 @@ impl AuthStore {
         conn.execute(
             "INSERT INTO sessions (digest, token_digest, expires)
              VALUES (?1, ?2, unixepoch() + ?3)",
-            (digest(&session), digest(token), SESSION_SECONDS),
+            (digest(&session), digest(token), lifetime),
         )
         .await?;
         Ok(Some(session))
@@ -140,6 +149,35 @@ impl AuthStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remembered_session_survives_restart_and_expires_after_thirty_days() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("auth.db");
+        let store = AuthStore::open(path.to_str().unwrap()).await?;
+        let (_, token) = store.generate("test").await?;
+        let short = store.start_session(&token).await?.unwrap();
+        let remembered = store
+            .start_session_for(&token, REMEMBERED_SESSION_SECONDS)
+            .await?
+            .unwrap();
+        drop(store);
+
+        let store = AuthStore::open(path.to_str().unwrap()).await?;
+        let conn = store.connect()?;
+        // Age both sessions without changing the system clock.
+        conn.execute("UPDATE sessions SET expires = expires - 12 * 3600", ())
+            .await?;
+        assert!(!store.valid_session(&short).await?);
+        assert!(store.valid_session(&remembered).await?);
+        conn.execute("UPDATE sessions SET expires = expires - 29 * 86400", ())
+            .await?;
+        assert!(store.valid_session(&remembered).await?);
+        conn.execute("UPDATE sessions SET expires = expires - 12 * 3600", ())
+            .await?;
+        assert!(!store.valid_session(&remembered).await?);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stored_credentials_are_digests_and_expiry_is_enforced() -> Result<()> {

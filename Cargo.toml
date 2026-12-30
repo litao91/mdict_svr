@@ -1,3 +1,19 @@
+[workspace]
+members = ["mdict_client", "mdict_client/hover"]
+# A server install should not need a window system or audio development headers.
+default-members = ["."]
+resolver = "3"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+pulldown-cmark = { version = "0.13", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "signal", "net", "fs"] }
+unicode-segmentation = "1"
+
 [package]
 name = "mdict_svr"
 version = "0.1.1"
@@ -14,14 +30,14 @@ name = "mdict_svr"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.105"
+anyhow.workspace = true
 thiserror = "2.0.23"
 clap = { version = "4.6.10", features = ["derive"] }
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "signal", "net", "fs"] }
-axum = "0.8.9"
+tokio.workspace = true
+axum.workspace = true
 bytes = "1"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde.workspace = true
+serde_json.workspace = true
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
@@ -44,7 +60,7 @@ memmap2 = "0.9.12"
 # the converter can be tailored to dictionary markup; rcdom gives the DOM.
 html5ever = "0.39"
 markup5ever_rcdom = "0.39"
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark.workspace = true
 form_urlencoded = "1.2"
 percent-encoding = "2.3"
 
@@ -52,9 +68,19 @@ percent-encoding = "2.3"
 mime_guess = "2.0.5"
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Keep debug builds of the GPUI dependency graph small.
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.package.mdict_client]
+debug = 0
+
+[profile.dev.package.mdict-hover]
+debug = 0

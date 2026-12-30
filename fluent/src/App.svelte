@@ -4,7 +4,7 @@
 
   type ReaderComponent = typeof import('./Reader.svelte').default
   let Reader = $state<ReaderComponent>()
-  let signingIn = $state(location.pathname === '/login')
+  let signingIn = $state(false)
   let failed = $state(false)
 
   // Keep only lookup parameters across the authentication boundary.
@@ -36,9 +36,18 @@
     }
   }
 
-  onMount(() => {
-    if (!signingIn) void openReader()
-  })
+  async function start() {
+    // A bookmark can point at /login, and a cross-site link can arrive
+    // without the Strict cookie. Check again from this origin.
+    if (location.pathname === '/login') {
+      const active = await fetch('/health', { signal: AbortSignal.timeout?.(5000) })
+        .then(response => response.ok, () => false)
+      if (!active) return showLogin()
+    }
+    await openReader()
+  }
+
+  onMount(() => { void start() })
 
   // Revalidate the session before showing a restored document.
   function restored(event: PageTransitionEvent) {
