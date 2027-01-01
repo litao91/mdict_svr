@@ -69,8 +69,10 @@ impl Dictionary {
 }
 
 #[derive(Deserialize)]
-struct Catalog {
-    dictionaries: Vec<Dictionary>,
+pub struct Catalog {
+    pub dictionaries: Vec<Dictionary>,
+    #[serde(default)]
+    pub ordered_lookup: bool,
 }
 
 #[derive(Clone)]
@@ -78,6 +80,8 @@ pub struct Server {
     base: Url,
     token: Arc<str>,
     agent: ureq::Agent,
+    pub ordered_lookup: bool,
+    pub all: Arc<[String]>,
 }
 
 pub fn endpoint(input: &str) -> Result<Url> {
@@ -127,6 +131,8 @@ impl Server {
             base,
             token: Arc::from(token),
             agent: config.build().into(),
+            ordered_lookup: false,
+            all: Arc::default(),
         })
     }
 
@@ -227,39 +233,97 @@ impl Server {
         Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
     }
 
-    pub fn catalog(&self) -> Result<Vec<Dictionary>> {
+    pub fn catalog(&self) -> Result<Catalog> {
         let raw = self.get(self.base.join("dicts")?, "application/json")?;
-        let list = serde_json::from_str::<Catalog>(&raw)
-            .context("Invalid dictionary list.")?
-            .dictionaries;
-        ensure!(!list.is_empty(), "This server has no dictionaries.");
-        Ok(list)
+        let catalog = serde_json::from_str::<Catalog>(&raw).context("Invalid dictionary list.")?;
+        ensure!(
+            !catalog.dictionaries.is_empty(),
+            "This server has no dictionaries."
+        );
+        Ok(catalog)
+    }
+
+    fn add_dictionaries(&self, url: &mut Url, dict: &str) {
+        if dict.is_empty() {
+            for name in self.all.iter() {
+                url.query_pairs_mut().append_pair("dict", name);
+            }
+        } else {
+            url.query_pairs_mut().append_pair("dict", dict);
+        }
+    }
+
+    // Servers predating ordered lookups reject repeated dict fields. Ask only
+    // the selected dictionaries on these servers, never an unrestricted All.
+    fn individual_requests(&self, dict: &str) -> bool {
+        dict.is_empty() && self.all.len() > 1 && !self.ordered_lookup
     }
 
     pub fn suggest(&self, dict: &str, prefix: &str) -> Result<Vec<String>> {
+        if self.individual_requests(dict) {
+            let mut words = Vec::new();
+            for name in self.all.iter() {
+                for word in self.suggest(name, prefix)? {
+                    if !words.contains(&word) {
+                        words.push(word);
+                    }
+                    if words.len() == 40 {
+                        break;
+                    }
+                }
+                if words.len() == 40 {
+                    break;
+                }
+            }
+            if !prefix.contains(['*', '?']) {
+                words.sort();
+            }
+            return Ok(words);
+        }
         #[derive(Deserialize)]
         struct Suggestions {
             words: Vec<String>,
         }
         let mut url = self.base.join("suggest")?;
         url.query_pairs_mut().append_pair("prefix", prefix);
-        if !dict.is_empty() {
-            url.query_pairs_mut().append_pair("dict", dict);
-        }
+        self.add_dictionaries(&mut url, dict);
         Ok(serde_json::from_str::<Suggestions>(&self.get(url, "application/json")?)?.words)
     }
 
     fn lookup_url(&self, dict: &str, word: &str, format: &str) -> Result<Url> {
         let mut url = self.base.join("lookup")?;
         url.query_pairs_mut().append_pair("word", word.trim());
-        if !dict.is_empty() {
-            url.query_pairs_mut().append_pair("dict", dict);
-        }
+        self.add_dictionaries(&mut url, dict);
         url.query_pairs_mut().append_pair("format", format);
         Ok(url)
     }
 
     pub fn sections(&self, dict: &str, word: &str) -> Result<Vec<Entry>> {
+        if self.individual_requests(dict) {
+            let mut entries = Vec::new();
+            for name in self.all.iter() {
+                match self.request_sections(name, word) {
+                    Ok(sections) => entries.extend(sections),
+                    Err(e)
+                        if matches!(
+                            e.downcast_ref::<ureq::Error>(),
+                            Some(ureq::Error::StatusCode(404))
+                        ) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            ensure!(
+                !entries.is_empty(),
+                "No entry found. Try another word or dictionary."
+            );
+            return Ok(entries);
+        }
+        let entries = self.request_sections(dict, word)?;
+        ensure!(!entries.is_empty(), "This entry has no readable content.");
+        Ok(entries)
+    }
+
+    fn request_sections(&self, dict: &str, word: &str) -> Result<Vec<Entry>> {
         // A cold All lookup may need to open resources across many dictionaries.
         // Give just the full entry more time. Suggestions and hover stay short.
         let timeout = if dict.is_empty() {
@@ -274,17 +338,21 @@ impl Server {
         )?;
         // Servers predating the reader format default to HTML for unknown formats.
         if content_type(&response) == "text/html" {
-            return Ok(vec![self.lookup(dict, word)?]);
+            let mut entry = self.lookup(dict, word)?;
+            entry.name = dict.to_owned();
+            return Ok(vec![entry]);
         }
-        let entries = Entry::from_reader(&read_text(response, "application/json")?)
-            .context("Invalid dictionary entry.")?;
-        ensure!(!entries.is_empty(), "This entry has no readable content.");
-        Ok(entries)
+        Entry::from_reader(&read_text(response, "application/json")?)
+            .context("Invalid dictionary entry.")
     }
 
     pub fn lookup(&self, dict: &str, word: &str) -> Result<Entry> {
-        let raw = self.get(self.lookup_url(dict, word, "md")?, "text/markdown")?;
-        let entry = Entry::for_word(word, &raw);
+        let entry = if self.individual_requests(dict) {
+            Entry::combine(self.sections(dict, word)?)
+        } else {
+            let raw = self.get(self.lookup_url(dict, word, "md")?, "text/markdown")?;
+            Entry::for_word(word, &raw)
+        };
         ensure!(
             !entry.text.trim().is_empty(),
             "This entry has no readable text."
@@ -363,7 +431,7 @@ mod tests {
                 respond(&listener, path, kind, body.as_bytes());
             }
         });
-        let dict = server.catalog().unwrap().remove(0);
+        let dict = server.catalog().unwrap().dictionaries.remove(0);
         assert_eq!(
             server.lookup(&dict.name, "C++ & #").unwrap().text.as_ref(),
             "language noun"

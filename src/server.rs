@@ -56,6 +56,33 @@ impl Registry {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// A repeated dict parameter is an ordered selection. Never widen an
+    /// unknown selection to every dictionary. Explicit names override except.
+    fn selected(&self, names: &[&str], except: &[&str]) -> Result<Vec<&DictEntry>, Response> {
+        if names.is_empty() {
+            return Ok(self
+                .entries
+                .iter()
+                .filter(|e| !except.contains(&e.name.as_str()))
+                .collect());
+        }
+        let mut seen = HashSet::new();
+        names
+            .iter()
+            .copied()
+            .filter(|name| seen.insert(*name))
+            .map(|name| {
+                self.get(name).ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "error": "unknown dictionary", "dict": name })),
+                    )
+                        .into_response()
+                })
+            })
+            .collect()
+    }
 }
 
 /// Shared server state.
@@ -72,6 +99,9 @@ pub struct AppState {
     /// immutable and the conversion is the slowest thing this server does
     /// (~150 ms for a 237 KB entry), so a hit is pure win.
     md_cache: Mutex<HashMap<String, Arc<String>>>,
+    /// Neighboring prefixes mostly share completions. Cache only the plain
+    /// text for each immutable source and word, never a user's source order.
+    preview_cache: Mutex<HashMap<(String, String), String>>,
     /// Gzipped dictionary assets keyed by path.
     gz_cache: Mutex<HashMap<String, Arc<Vec<u8>>>>,
 }
@@ -88,6 +118,7 @@ impl AppState {
             ffmpeg,
             transcode_cache: Mutex::new(wav::Cache::default()),
             md_cache: Mutex::new(HashMap::new()),
+            preview_cache: Mutex::new(HashMap::new()),
             gz_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -97,23 +128,15 @@ impl AppState {
 pub struct LookupParams {
     pub word: Option<String>,
     pub format: Option<String>,
-    /// Restrict the lookup to one dictionary by name; omit to search all.
-    pub dict: Option<String>,
 }
 
-/// Every `except` parameter, in the order given. Dictionaries to leave out of a
-/// combined lookup, so a client can fetch the headword from its preferred
-/// dictionary first (fast first paint) and everything it does not already have in
-/// a single follow-up request instead of one request per dictionary.
-///
-/// Read from the raw pairs rather than `LookupParams`: `serde_urlencoded` has no
-/// representation for a repeated key, so a `Vec` field would reject the very
-/// form this exists to accept.
-fn except_list(pairs: &[(String, String)]) -> Vec<String> {
+/// Axum's struct extractor rejects repeated fields. Read dict and except from
+/// the decoded pairs so names containing commas or ampersands stay intact.
+fn query_values<'a>(pairs: &'a [(String, String)], key: &str) -> Vec<&'a str> {
     pairs
         .iter()
-        .filter(|(key, _)| key == "except")
-        .map(|(_, value)| value.clone())
+        .filter(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
         .collect()
 }
 
@@ -176,6 +199,7 @@ async fn dicts(State(st): State<Arc<AppState>>) -> Response {
     let list: Vec<_> = st.registry.entries.iter().map(dict_json).collect();
     Json(json!({
         "dictionaries": list,
+        "ordered_lookup": true,
         // Lets the UI offer "play" for codecs it cannot decode itself.
         "transcode": st.ffmpeg.is_some(),
     }))
@@ -251,9 +275,9 @@ fn encode_query_value(s: &str) -> String {
 /// A person opening `/word/apple` or `/lookup?word=apple` in a
 /// browser wants the UI, not a dump of publisher markup with no stylesheet. Send
 /// them into the SPA, which fetches the same endpoint itself.
-fn redirect_to_ui(word: &str, dict: Option<&str>) -> Response {
+fn redirect_to_ui(word: &str, dicts: &[&str]) -> Response {
     let mut target = format!("/?word={}", encode_query_value(word));
-    if let Some(d) = dict {
+    for d in dicts {
         target.push_str("&dict=");
         target.push_str(&encode_query_value(d));
     }
@@ -294,34 +318,8 @@ fn rewrite_urls(html: &str, dict: &str) -> String {
     }
 }
 
-/// Collect the raw HTML for `word` from the selected dictionary (or all of them).
-/// Returns `(dict_name, html)` pairs in registry order, with URLs rewritten for
-/// that dictionary.
-fn gather_html(
-    st: &AppState,
-    word: &str,
-    dict: Option<&str>,
-    except: &[String],
-) -> Result<Vec<(String, String)>, Response> {
-    let entries: Vec<&DictEntry> = match dict {
-        Some(name) => match st.registry.get(name) {
-            Some(e) => vec![e],
-            None => {
-                return Err((
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": "unknown dictionary", "dict": name })),
-                )
-                    .into_response())
-            }
-        },
-        None => st
-            .registry
-            .entries
-            .iter()
-            .filter(|e| !except.contains(&e.name))
-            .collect(),
-    };
-
+/// Preserve the selected order, skipping dictionaries that have no match.
+fn gather_html(entries: Vec<&DictEntry>, word: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for e in entries {
         let records = e.dict.lookup_word(word);
@@ -335,18 +333,18 @@ fn gather_html(
             .join("\n<hr/>\n");
         out.push((e.name.clone(), rewrite_urls(&raw, &e.name)));
     }
-    Ok(out)
+    out
 }
 
 async fn respond_definition(
     st: &Arc<AppState>,
     word: &str,
-    dict: Option<&str>,
-    except: &[String],
+    dicts: &[&str],
+    except: &[&str],
     format: Format,
 ) -> Response {
-    let matches = match gather_html(st, word, dict, except) {
-        Ok(m) => m,
+    let matches = match st.registry.selected(dicts, except) {
+        Ok(entries) => gather_html(entries, word),
         Err(resp) => return resp,
     };
     if matches.is_empty() {
@@ -508,11 +506,12 @@ async fn lookup(
                 .into_response()
         }
     };
+    let dicts = query_values(&pairs, "dict");
     if q.format.is_none() && is_browser_navigation(&headers) {
-        return redirect_to_ui(&word, q.dict.as_deref());
+        return redirect_to_ui(&word, &dicts);
     }
     let format = parse_format(q.format.as_deref(), &headers);
-    respond_definition(&st, &word, q.dict.as_deref(), &except_list(&pairs), format).await
+    respond_definition(&st, &word, &dicts, &query_values(&pairs, "except"), format).await
 }
 
 async fn lookup_path(
@@ -529,15 +528,60 @@ async fn lookup_path(
         )
             .into_response();
     }
+    let dicts = query_values(&pairs, "dict");
     if q.format.is_none() && is_browser_navigation(&headers) {
-        return redirect_to_ui(&word, q.dict.as_deref());
+        return redirect_to_ui(&word, &dicts);
     }
     let format = parse_format(q.format.as_deref(), &headers);
-    respond_definition(&st, &word, q.dict.as_deref(), &except_list(&pairs), format).await
+    respond_definition(&st, &word, &dicts, &query_values(&pairs, "except"), format).await
 }
 
 const DEFAULT_SUGGEST_LIMIT: usize = 20;
 const MAX_SUGGEST_LIMIT: usize = 100;
+const MAX_PREVIEWS: usize = 40;
+
+/// Run on a blocking worker. Stop at the first selected source with a
+/// readable sense, so an audio-only dictionary cannot hide a definition.
+fn suggestion_previews(st: &AppState, sources: &[String], words: Vec<String>) -> serde_json::Value {
+    let mut previews = serde_json::Map::new();
+    for word in words {
+        for name in sources {
+            let Some(source) = st.registry.get(name) else {
+                continue;
+            };
+            let key = (name.clone(), word.clone());
+            let cached = st.preview_cache.blocking_lock().get(&key).cloned();
+            let text = match cached {
+                Some(text) => text,
+                None => {
+                    let records = source.dict.lookup_word(&word);
+                    if records.is_empty() {
+                        continue;
+                    }
+                    let text = records
+                        .iter()
+                        .map(|record| {
+                            let html = rewrite_urls(&decode_record(record), name);
+                            reader::preview(&word, name, &html, Some(&source.dict))
+                        })
+                        .find(|text| !text.is_empty())
+                        .unwrap_or_default();
+                    let mut cache = st.preview_cache.blocking_lock();
+                    if cache.len() >= 4096 {
+                        cache.clear();
+                    }
+                    cache.insert(key, text.clone());
+                    text
+                }
+            };
+            if !text.is_empty() {
+                previews.insert(word, json!({ "dictionary": name, "text": text }));
+                break;
+            }
+        }
+    }
+    serde_json::Value::Object(previews)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct SuggestParams {
@@ -546,9 +590,9 @@ pub struct SuggestParams {
     pub q: Option<String>,
     pub word: Option<String>,
     pub prefix: Option<String>,
-    /// Restrict to one dictionary by name; omit to search all.
-    pub dict: Option<String>,
     pub limit: Option<usize>,
+    /// Include short meanings in the same response for mobile autocomplete.
+    pub preview: Option<bool>,
     /// Opt in to the typo-tolerant pass. It scans every key in the index, so
     /// as-you-type callers leave it off and request it once the input settles.
     pub fuzzy: Option<bool>,
@@ -565,7 +609,11 @@ pub struct NearbyParams {
 /// Autocomplete endpoint: given a partial input, return headwords that begin with
 /// it. Prefix scanning is a cheap binary search + short walk over the mmap'd,
 /// byte-sorted key index, so this runs inline on the async worker.
-async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>) -> Response {
+async fn suggest(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<SuggestParams>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
     if st.registry.is_empty() {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"no dictionaries loaded"}))).into_response();
     }
@@ -585,18 +633,9 @@ async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>
     // for an as-you-type UI that starts from "".
     let limit = q.limit.map(|l| l.clamp(1, MAX_SUGGEST_LIMIT)).unwrap_or(default_limit);
 
-    let entries: Vec<&DictEntry> = match q.dict.as_deref() {
-        Some(name) => match st.registry.get(name) {
-            Some(e) => vec![e],
-            None => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": "unknown dictionary", "dict": name })),
-                )
-                    .into_response()
-            }
-        },
-        None => st.registry.entries.iter().collect(),
+    let entries = match st.registry.selected(&query_values(&pairs, "dict"), &[]) {
+        Ok(entries) => entries,
+        Err(response) => return response,
     };
 
     // Merge across dictionaries, dedupe, and keep the list globally sorted.
@@ -665,15 +704,25 @@ async fn suggest(State(st): State<Arc<AppState>>, Query(q): Query<SuggestParams>
     }
 
     let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(",");
-    let response = Json(json!({
+    let mut body = json!({
         "query": partial,
         "count": out.len(),
         "mode": mode,
         "fuzzy": fuzzy_only,
         "suggestions": out,
         "words": out,
-    })).into_response();
-    with_dictionary_header(response, &names)
+    });
+    if q.preview.unwrap_or(false) && !partial.trim().is_empty() {
+        let sources = entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        out.truncate(MAX_PREVIEWS);
+        let state = Arc::clone(&st);
+        if let Ok(previews) =
+            tokio::task::spawn_blocking(move || suggestion_previews(&state, &sources, out)).await
+        {
+            body["previews"] = previews;
+        }
+    }
+    with_dictionary_header(Json(body).into_response(), &names)
 }
 
 /// Run one whole-index search mode over the named dictionaries and merge the
@@ -1086,7 +1135,7 @@ fn gz_response(mut parts: axum::http::response::Parts, gz: Vec<u8>) -> Response 
 
 #[cfg(test)]
 mod tests {
-    use super::{except_list, gz_encode, is_compressible, parse_format, rewrite_urls, Format};
+    use super::{gz_encode, is_compressible, parse_format, query_values, rewrite_urls, Format};
 
     #[test]
     fn except_is_read_in_order_and_only_from_its_own_key() {
@@ -1096,11 +1145,11 @@ mod tests {
             ("format".to_owned(), "html".to_owned()),
             ("except".to_owned(), "Collins COBUILD".to_owned()),
         ];
-        assert_eq!(except_list(&pairs), ["OALD9", "Collins COBUILD"]);
-        assert!(except_list(&[]).is_empty());
+        assert_eq!(query_values(&pairs, "except"), ["OALD9", "Collins COBUILD"]);
+        assert!(query_values(&[], "except").is_empty());
         // A name that merely contains the key is not an exclusion.
         let near = vec![("excepth".to_owned(), "x".to_owned())];
-        assert!(except_list(&near).is_empty());
+        assert!(query_values(&near, "except").is_empty());
     }
 
     #[test]

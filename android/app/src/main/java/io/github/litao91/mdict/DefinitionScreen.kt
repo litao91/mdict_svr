@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,7 +43,7 @@ fun DefinitionScreen(state: ReaderState, model: ReaderModel) {
             verticalAlignment = Alignment.CenterVertically) {
             Action(Symbol.Back, "Back", action = model::back)
             if (state.canGoForward) Action(Symbol.Next, "Forward", action = model::forward)
-            Box(Modifier.weight(1f)) { SourcePicker(state, model::selectDictionary) }
+            Box(Modifier.weight(1f)) { SourcePicker(state, model::selectDictionary, model::customizeAll) }
             Action(Symbol.Search, "Search") { model.navigate(Page.Search, focusSearch = true) }
             Box {
                 Action(Symbol.More, "Reading options") { options = true }
@@ -65,37 +67,39 @@ fun DefinitionScreen(state: ReaderState, model: ReaderModel) {
                 }
             }
         }
-        key(term) {
+        // Keep the active word and bookmark in view while only the cards scroll.
+        val compact = LocalConfiguration.current.screenHeightDp < 500
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = if (compact) 6.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(term.word, Modifier.semantics { heading() },
+                    fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+                    fontSize = if (compact) 26.sp else 38.sp,
+                    lineHeight = if (compact) 32.sp else 46.sp, letterSpacing = (-.6).sp,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (!compact && state.sections.size > 1) {
+                    Text(state.sections.size.toString() + " dictionaries",
+                        color = tones.onSurfaceVariant, fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            val saved = term in state.saved
+            IconButton(
+                onClick = { model.toggleSaved(term) },
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = if (saved) tones.primaryContainer else tones.surface,
+                    contentColor = tones.primary
+                )
+            ) {
+                Glyph(Symbol.Saved, if (saved) "Remove saved word" else "Save word", filled = saved)
+            }
+        }
+        key(term, state.choices) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                item {
-                    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(term.word, Modifier.semantics { heading() },
-                                fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
-                                fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-.6).sp)
-                            if (state.sections.size > 1) {
-                                Text(state.sections.size.toString() + " dictionaries",
-                                    color = tones.onSurfaceVariant, fontSize = 14.sp)
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        val saved = term in state.saved
-                        IconButton(
-                            onClick = { model.toggleSaved(term) },
-                            colors = IconButtonDefaults.iconButtonColors(
-                                containerColor = if (saved) tones.primaryContainer else tones.surface,
-                                contentColor = tones.primary
-                            )
-                        ) {
-                            Glyph(Symbol.Saved, if (saved) "Remove saved word" else "Save word", filled = saved)
-                        }
-                    }
-                }
                 if (state.lookingUp) item { Loading("Looking up the word…") }
                 state.lookupError?.let { message ->
                     item {
@@ -104,7 +108,9 @@ fun DefinitionScreen(state: ReaderState, model: ReaderModel) {
                                 Text(message, color = tones.onSurfaceVariant)
                                 Spacer(Modifier.height(16.dp))
                                 if (state.missing && term.dictionary.isNotEmpty()) {
-                                    Button({ model.selectDictionary("") }) { Text("Look up in all dictionaries") }
+                                    Button({ model.selectDictionary("") }) {
+                                        Text(if (state.choices.all { it.enabled }) "Look up in all dictionaries" else "Look up in All")
+                                    }
                                 } else if (state.missing) {
                                     Button({ model.navigate(Page.Search) }) { Text("Back to search") }
                                 } else {

@@ -99,6 +99,128 @@ fn lookup_word(url: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
+fn part_of_speech(token: &str) -> bool {
+    matches!(
+        token,
+        "noun"
+            | "adjective"
+            | "adverb"
+            | "verb"
+            | "pronoun"
+            | "preposition"
+            | "conjunction"
+            | "exclamation"
+            | "interjection"
+            | "n"
+            | "v"
+            | "adj"
+            | "adv"
+    )
+}
+
+// Older dictionaries use <br> and font styling for both headers and senses.
+// Prefer an explicit first sense or CEFR level over an unmarked line of prose.
+fn preview_line<'a>(word: &str, text: &'a str) -> &'a str {
+    let mut first = None;
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(12)
+    {
+        let mut body = line.trim_start_matches(['•', ' ']);
+        let sense = body.split_once(' ').filter(|(tag, _)| {
+            matches!(
+                *tag,
+                "1" | "1." | "1)" | "A1" | "A2" | "B1" | "B2" | "C1" | "C2" | "F0"
+            )
+        });
+        if let Some((_, rest)) = sense {
+            body = rest.trim_start();
+        }
+        if let Some((label, rest)) = body.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            if label.len() < 64 {
+                body = rest.trim_start();
+            }
+        }
+        let body = body.trim_start_matches(". ");
+        let token = body
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(',');
+        let title = body
+            .strip_prefix("- ")
+            .unwrap_or(body)
+            .trim_end_matches(['¹', '²', '³']);
+        if !body.chars().any(char::is_alphabetic)
+            || title.eq_ignore_ascii_case(word)
+            || title
+                .strip_prefix("the ")
+                .is_some_and(|s| s.eq_ignore_ascii_case(word))
+            || body.starts_with(['/', '→', '⇒', '↑'])
+            || body.starts_with("--›")
+            || body.starts_with("Also called:")
+            || body.starts_with("This word or phrase is not in this dictionary")
+            || matches!(
+                token,
+                "Thesaurus+" | "Thesaurus+:" | "aep" | "bep" | "BrE" | "NAmE" | "vb" | "pl"
+            )
+            || body.starts_with("Main Entry:")
+            || part_of_speech(token)
+        {
+            continue;
+        }
+        if sense.is_some() {
+            return body;
+        }
+        first.get_or_insert(body);
+    }
+    first.unwrap_or_default()
+}
+
+/// Compact plain text only. Reuse the reader's removal of the headword,
+/// pronunciation, recordings and formatting, without fetching any media.
+pub(super) fn preview(word: &str, name: &str, html: &str, follow: Option<&Dict>) -> String {
+    let md = crate::md::first_sense_markdown(html);
+    let entry = section(word, name.to_owned(), &md);
+    let text = entry
+        .runs
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect::<String>();
+    // Some dictionaries store aliases as a single linked arrow instead of
+    // @@@LINK. Follow only one local entry link, even if aliases form a cycle.
+    if text.starts_with('⇒') && !text.contains('\n') {
+        let target = entry.runs.iter().find_map(|run| run.link.as_deref());
+        let Some((dict, target)) = follow.zip(target) else {
+            return String::new();
+        };
+        return dict
+            .lookup_word(target)
+            .into_iter()
+            .map(|record| {
+                let html = super::rewrite_urls(&crate::md::decode_record(record), name);
+                preview(target, name, &html, None)
+            })
+            .find(|sense| !sense.is_empty())
+            .unwrap_or_default();
+    }
+    let plain = preview_line(word, &text)
+        .trim_end_matches(':')
+        .replace("**", "")
+        .split_whitespace()
+        .filter(|word| !word.chars().all(|ch| ch == '.'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = plain.chars();
+    let mut short: String = chars.by_ref().take(140).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short
+}
+
 pub(super) fn section(word: &str, name: String, md: &str) -> Section {
     // Some HTML exporters indent the whole entry as a Markdown code block.
     // Keep paragraphs and media, and omit publisher navigation controls.
@@ -202,24 +324,7 @@ pub(super) fn section(word: &str, name: String, md: &str) -> Section {
             {
                 pronunciation = line[1..line.len() - 1].to_owned();
             } else if line.len() < 80
-                && matches!(
-                    line.split_whitespace().next(),
-                    Some(
-                        "noun"
-                            | "adjective"
-                            | "adverb"
-                            | "verb"
-                            | "pronoun"
-                            | "preposition"
-                            | "conjunction"
-                            | "exclamation"
-                            | "interjection"
-                            | "n"
-                            | "v"
-                            | "adj"
-                            | "adv"
-                    )
-                )
+                && line.split_whitespace().next().is_some_and(part_of_speech)
                 && (line.split_whitespace().count() == 1
                     || line.contains('[')
                     || line.contains(" , "))
@@ -350,6 +455,61 @@ fn parse(md: &str, section: &mut Section) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(word: &str, name: &str, html: &str) -> String {
+        super::preview(word, name, html, None)
+    }
+
+    #[test]
+    fn autocomplete_uses_the_first_visible_sense_and_skips_media() {
+        let markup = r#"<div style="display:none"><span class="def">hidden</span></div>
+            <p>Verb forms</p><span class="def">to <b>look</b> &amp; see</span>
+            <span class="def">next meaning</span>"#;
+        assert_eq!(preview("see", "English", markup), "to look & see");
+        assert_eq!(
+            preview("see", "English", "<p>verb</p><p>A1 [T] to notice:</p>"),
+            "to notice"
+        );
+        assert_eq!(
+            preview("see", "Audio", r#"<a href="/res/Audio/see.mp3">see</a>"#),
+            ""
+        );
+        let long = preview("word", "Book", &"中文字".repeat(100));
+        assert_eq!(long.chars().count(), 141);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn autocomplete_distinguishes_a_sense_from_labels_and_navigation() {
+        for (lines, expected) in [
+            (
+                "/liːf/\nnoun 名词 plural 复数形式\na part of a plant",
+                "a part of a plant",
+            ),
+            ("n informal\na page", "a page"),
+            ("leaf¹\nnoun\n1. [C] part of a book", "part of a book"),
+            ("[li:f] - ※ ★★★\n叶子", "叶子"),
+            (
+                "aep /li:f/ noun [C]\nThesaurus+: ↑Plants\nMain Entry: ↑tree",
+                "",
+            ),
+            ("⇒ leaf", ""),
+            (
+                "This word or phrase is not in this dictionary, but is in another.",
+                "",
+            ),
+        ] {
+            assert_eq!(preview_line("leaf", lines), expected, "{lines}");
+        }
+        assert_eq!(
+            preview(
+                "leaf",
+                "Bilingual",
+                r#"<p>word forms</p><span class="dcn">叶子</span>"#
+            ),
+            "叶子"
+        );
+    }
 
     #[test]
     fn collects_only_local_images_and_pronunciations() {

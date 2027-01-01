@@ -41,30 +41,57 @@ fn fixture(dir: &Path) -> Result<DictEntry> {
 #[tokio::test]
 async fn desktop_reads_the_workspace_server() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let registry = Registry::new(vec![fixture(dir.path())?]);
+    let fruit = fixture(dir.path())?;
+    let other = |name: &str| DictEntry {
+        name: name.into(),
+        dict: fruit.dict.clone(),
+        res: fruit.res.clone(),
+    };
+    let registry = Registry::new(vec![other("First"), other("Skip"), fruit]);
     let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap()).await?;
     let (id, token) = auth.generate("desktop test").await?;
     let state = Arc::new(AppState::new(Arc::new(registry), auth, None));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let client = Server::new(&format!("http://{}", listener.local_addr()?), &token)?;
+    let mut client = Server::new(&format!("http://{}", listener.local_addr()?), &token)?;
     let app = router(state.clone());
     let service = tokio::spawn(async move { axum::serve(listener, app).await });
 
     // Keep the client's synchronous HTTP calls off the server's runtime thread.
     let client = task::spawn_blocking(move || -> Result<Server> {
         let catalog = client.catalog()?;
-        let name = &catalog[0].name;
+        assert!(catalog.ordered_lookup);
+        client.ordered_lookup = catalog.ordered_lookup;
+        let name = &catalog.dictionaries[2].name;
         assert_eq!(name, "Fruit & 中文");
         assert_eq!(client.suggest(name, "pe")?, ["pear"]);
         assert!(client.lookup(name, "pear")?.text.contains("fruit"));
 
+        client.all = vec![name.clone(), "First".into()].into();
+        assert_eq!(client.suggest("", "pe")?, ["pear"]);
         let sections = client.sections("", "pear")?;
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[1].name, "First");
+        assert_eq!(client.sections("Skip", "pear")?[0].name, "Skip");
+        let hover = client.lookup("", "pear")?;
+        assert!(!hover.text.contains("Skip"));
+        assert!(hover.text.find("Fruit").unwrap() < hover.text.find("First").unwrap());
         let entry = &sections[0];
         assert_eq!(&entry.name, name);
         assert_eq!(entry.links[0].1, "apple");
         let picture = client.illustration(name, &entry.images[0].path)?;
         assert_eq!(picture.as_bytes(0).unwrap(), &[30, 20, 10, 255]);
         assert_eq!(client.recording(name, &entry.audio[0].path)?, b"recording");
+        // The same custom selection still works with pre-migration servers.
+        client.ordered_lookup = false;
+        assert_eq!(client.suggest("", "pe")?, ["pear"]);
+        let sections = client.sections("", "pear")?;
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].name, *name);
+        assert_eq!(sections[1].name, "First");
+        let legacy = client.lookup("", "pear")?;
+        assert!(legacy.text.contains("fruit"));
+        assert!(!legacy.text.contains("Skip"));
+        assert!(legacy.text.find("Fruit").unwrap() < legacy.text.find("First").unwrap());
         Ok(client)
     })
     .await??;

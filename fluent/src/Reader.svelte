@@ -1,21 +1,31 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { MediaQuery } from 'svelte/reactivity'
   import { bindings, shortcut } from './shortcuts'
+  import DictionaryOrder from './DictionaryOrder.svelte'
+  import { lookupOrder, readOrder, reconcile, searchParams, type Choice } from './dictionaries'
   import Entry from './Entry.svelte'
   import { lookupURL, type Definition, type Section } from './reader'
   import { readSaved, recentLookups, sameLookup, toggleWord, type Lookup } from './words'
 
   type DictInfo = { name: string; title: string; entries: number }
+  type Meaning = { dictionary: string; text: string }
+  type Suggestions = { words: string[]; previews?: Record<string, Meaning> }
   class ReaderError extends Error {}
   class MissingEntry extends ReaderError {}
   const primary = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
   const defaultSize = 17
   const savedKey = 'mdict.savedWords'
+  const orderKey = 'mdict.dictionaryOrder'
   const savedSize = Number(localStorage.getItem('mdict.fontSize'))
   let help: HTMLDialogElement
   let { onLogout }: { onLogout: (clear?: boolean) => void } = $props()
 
   let dictionaries = $state.raw<DictInfo[]>([])
+  let preferences = $state.raw<Choice[]>(readOrder(localStorage.getItem(orderKey)))
+  // A link with repeated dict parameters temporarily overrides the saved All.
+  let linked = $state.raw<string[]>([])
+  let customizing = $state(false)
   let dictionary = $state('')
   let hover = $state(localStorage.getItem('hover') === 'true')
   let original = $state(false)
@@ -28,6 +38,8 @@
   let current = $state('')
   let snapback = $state('')
   let suggestions = $state<string[]>([])
+  const mobile = new MediaQuery('(max-width: 700px), (max-width: 1024px) and (pointer: coarse)')
+  let meanings = $state.raw(new Map<string, Meaning>())
   let recent = $state.raw<Lookup[]>([])
   let saved = $state.raw<Lookup[]>(readSaved(localStorage.getItem(savedKey)))
   let showingSaved = $state(false)
@@ -46,14 +58,20 @@
     name: d.name, entries: d.entries,
     label: d.title?.trim() && d.title !== 'Title (No HTML code allowed)' ? d.title : d.name,
   })))
+  const names = $derived(dictionaries.map(d => d.name))
+  const choices = $derived(linked.length
+    ? [...linked, ...names.filter(name => !linked.includes(name))].map(name => ({ name, enabled: linked.includes(name) }))
+    : reconcile(names, preferences))
+  const order = $derived(lookupOrder(names, choices))
+  const subset = $derived(order.length > 0 && order.length < names.length)
   const words = $derived(result && !suggestions.includes(current) ? [current, ...suggestions] : suggestions)
   const selection = $derived({ word: current, dictionary })
   const savedIndex = $derived(saved.findIndex(item => sameLookup(item, selection)))
   const collection = $derived(showingSaved ? saved : !prefix.trim() ? recent : null)
+  const completing = $derived(mobile.current && !collection && meanings.size > 0)
 
   async function request<T>(route: string, signal: AbortSignal, params?: Record<string, string>): Promise<T> {
-    if (params && dictionary) params = { ...params, dict: dictionary }
-    const response = await fetch(params ? route + '?' + new URLSearchParams(params) : route, { signal })
+    const response = await fetch(params ? route + '?' + searchParams(params, dictionary, order) : route, { signal })
     if (response.status === 401) {
       onLogout()
       throw new Error('Sign in again to continue.')
@@ -131,7 +149,7 @@
   // The URL identifies the displayed entry. Keep the typed prefix and return
   // arrow in history state so revisiting a suggestion restores its siblings.
   function saveRoute(word: string, replace = false) {
-    const url = lookupURL(word, dictionary)
+    const url = lookupURL(word, dictionary, linked)
     if (replace || url === location.pathname + location.search) {
       history.replaceState({ position, prefix, snapback }, '', url)
     } else {
@@ -144,9 +162,14 @@
     if (!dictionaries.length) return
     const params = new URLSearchParams(location.search)
     const word = params.get('word')?.trim() || ''
-    const name = params.get('dict') ?? (initial && !word ? localStorage.getItem('dictionary') : '')
-    dictionary = dictionaries.find(d => d.name === name)?.name ?? ''
-    localStorage.setItem('dictionary', dictionary)
+    const selected = [...new Set(params.getAll('dict').filter(name => names.includes(name)))]
+    linked = selected.length > 1 ? selected : []
+    dictionary = selected.length === 1 ? selected[0] : ''
+    if (initial && !word && !params.has('dict')) {
+      const saved = localStorage.getItem('dictionary')
+      if (saved && names.includes(saved)) dictionary = saved
+    }
+    if (!linked.length) localStorage.setItem('dictionary', dictionary)
     menu = null
     prefix = history.state?.prefix ?? word
     snapback = history.state?.snapback ?? ''
@@ -190,10 +213,44 @@
   function selectDictionary(name: string) {
     menu = null
     if (!dictionaries.length) return
+    linked = []
     dictionary = name
     localStorage.setItem('dictionary', name)
     void reveal('sources')
     search(false, current || prefix.trim())
+  }
+
+  function customize() {
+    menu = null
+    entry?.hidePreview()
+    customizing = true
+  }
+
+  function closeOrder() {
+    customizing = false
+    input.focus()
+  }
+
+  function applyOrder(draft: Choice[]) {
+    const custom = lookupOrder(names, draft)
+    if (!draft.some(item => item.enabled)) return
+    preferences = custom.length ? draft : []
+    closeOrder()
+    selectDictionary('')
+    try {
+      if (custom.length) localStorage.setItem(orderKey, JSON.stringify(draft))
+      else localStorage.removeItem(orderKey)
+    } catch {
+      notify('Dictionary order changed for this session only.')
+    }
+  }
+
+  function storageChanged(event: StorageEvent) {
+    if (event.key === savedKey || event.key === null) saved = readSaved(event.newValue)
+    if (event.key === orderKey || event.key === null) {
+      preferences = readOrder(event.newValue)
+      if (!dictionary && !linked.length) search(false, current || prefix.trim())
+    }
   }
 
   function reopen(item: Lookup) {
@@ -201,6 +258,7 @@
       notify('This dictionary is unavailable on the server.')
       return
     }
+    linked = []
     dictionary = item.dictionary
     localStorage.setItem('dictionary', dictionary)
     void reveal('sources')
@@ -242,7 +300,7 @@
       let data: Definition = original ? [] : await preview(label, signal)
       if (signal.aborted) return
       if (!data.length) {
-        data = await request<{ html: string }>('/lookup', signal, { word: label, format: 'json' })
+        data = await request<Definition>('/lookup', signal, { word: label, format: 'json' })
       }
       if (signal.aborted) return
       result = data
@@ -263,6 +321,7 @@
     pending?.abort()
     const typed = prefix.trim()
     suggestions = []
+    meanings = new Map()
     current = ''
     result = undefined
     failure = undefined
@@ -277,8 +336,13 @@
     const { signal } = suggesting
     suggestTimer = window.setTimeout(async () => {
       try {
-        const data = await request<{ words: string[] }>('/suggest', signal, { prefix: typed })
-        if (!signal.aborted) suggestions = data.words
+        const params: Record<string, string> = { prefix: typed }
+        if (live && mobile.current) params.preview = 'true'
+        const data = await request<Suggestions>('/suggest', signal, params)
+        if (!signal.aborted) {
+          suggestions = data.words
+          if (data.previews) meanings = new Map(Object.entries(data.previews))
+        }
       } catch {
         // Exact lookup still works if suggestions are unavailable.
       }
@@ -302,6 +366,23 @@
     snapback = ''
     if (!prefix.trim()) openWord(label)
     else void lookup(label)
+  }
+
+  function acceptSuggestion(label: string) {
+    if (mobile.current) {
+      meanings = new Map()
+      input.blur()
+    }
+    if (current === label && result) {
+      article.scrollTop = 0
+      void reveal('words')
+    } else choose(label)
+  }
+
+  function submit(event: SubmitEvent) {
+    event.preventDefault()
+    if (mobile.current) input.blur()
+    search(false)
   }
 
   function type(event: Event) {
@@ -412,12 +493,17 @@
 </script>
 
 <svelte:window onpopstate={() => restore()} onkeydown={keydown}
-  onstorage={event => { if (event.key === savedKey || event.key === null) saved = readSaved(event.newValue) }}
+  onstorage={storageChanged}
   onresize={() => { void reveal('sources'); void reveal('words') }}
+  onclick={event => { if (completing && (event.target as Element).closest('article')) meanings = new Map() }}
   onpointerdown={event => { if (!(event.target as Element).closest('.menu, [aria-controls]')) menu = null }} />
 
 {#snippet dictionaryList(catalog: boolean)}
-  <button value="" title="All" aria-current={!dictionary} onclick={() => selectDictionary('')}><span>All</span></button>
+  <button value="" title={subset ? order.length + ' of ' + names.length + ' dictionaries' : 'All'}
+    aria-current={!dictionary} onclick={() => selectDictionary('')}>
+    <span>All</span>
+    {#if subset}<small class="source-count">{order.length}/{names.length}</small>{/if}
+  </button>
   {#each sources as source}
     <button value={source.name} title={source.label} aria-current={dictionary === source.name} onclick={() => selectDictionary(source.name)}>
       <span>{!catalog && [...source.name].length <= 12 ? source.name : source.label}</span>
@@ -449,7 +535,7 @@
       onclick={event => toggleMenu('settings', event.currentTarget)}>
       <svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z"/></svg>
     </button>
-    <form id="search" role="search" class="field" onsubmit={event => { event.preventDefault(); search(false) }}>
+    <form id="search" role="search" class="field" onsubmit={submit}>
       <svg viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6"/></svg>
       <input id="word" aria-label="Search" autocomplete="off" autocapitalize="none" spellcheck="false"
         enterkeyhint="search" placeholder="Search" disabled={!dictionaries.length} bind:this={input} value={prefix} oninput={type} oncompositionend={type}>
@@ -467,7 +553,7 @@
     </button>
   </nav>
   <main>
-    <aside class:reviewing={showingSaved} aria-label={showingSaved ? 'Saved words' : collection ? 'Recent searches' : 'Suggested words'}>
+    <aside class:reviewing={showingSaved} class:completing aria-label={showingSaved ? 'Saved words' : collection ? 'Recent searches' : 'Suggested words'}>
       {#if collection && (showingSaved || collection.length)}
         <div class="collection-title">
           <span>{showingSaved ? 'Saved words' : 'Recent searches'}</span>
@@ -505,15 +591,23 @@
             </div>
           {/each}
         {:else}
-          {#each words as label}
-            <button aria-current={current === label} onclick={() => choose(label)}><span>{label}</span></button>
+          {#each words as label, index}
+            {@const meaning = completing ? meanings.get(label) : undefined}
+            <button aria-current={current === label} aria-label={label}
+              aria-describedby={meaning?.text ? 'meaning-' + index : undefined} onclick={() => acceptSuggestion(label)}>
+              <span>{label}</span>
+              {#if meaning?.text}
+                {#if !dictionary}<small title={meaning.dictionary}>{meaning.dictionary}</small>{/if}
+                <span class="suggestion-meaning" id={'meaning-' + index}>{meaning.text}</span>
+              {/if}
+            </button>
           {/each}
         {/if}
       </div>
     </aside>
     <article aria-label="Dictionary entry" bind:this={article} onscroll={() => entry?.hidePreview()}>
       {#if result}
-        <Entry bind:this={entry} data={result} {current} {dictionary} {fontSize} {hover} {notify} {preview} {keydown}
+        <Entry bind:this={entry} data={result} {current} {dictionary} {linked} {fontSize} {hover} {notify} {preview} {keydown}
           saved={savedIndex >= 0} onSave={() => saveWord(selection)}
           searchAll={() => selectDictionary('')} follow={word => openWord(word, snapback || current)} />
       {:else if status}
@@ -537,8 +631,15 @@
       {/if}
     </article>
   </main>
-  <div id="catalog" class="menu" hidden={menu !== 'catalog'}>{@render dictionaryList(true)}</div>
+  <div id="catalog" class="menu" hidden={menu !== 'catalog'}>
+    <button id="customize-all" disabled={!names.length} onclick={customize}>
+      Customize All<svg viewBox="0 0 24 24"><path d="M6 20V4m-4 4 4-4 4 4M18 4v16m-4-4 4 4 4-4"/></svg>
+    </button>
+    <hr>
+    {@render dictionaryList(true)}
+  </div>
   <div id="settings" class="menu" hidden={menu !== 'settings'}>
+    <button disabled={!names.length} onclick={customize}>Customize All</button>
     <button id="hover" aria-pressed={hover} onclick={toggleHover}>Hover lookup</button>
     <button id="original" aria-pressed={original} onclick={() => {
       original = !original
@@ -550,6 +651,9 @@
     <button id="show-shortcuts" onclick={showHelp}>Keyboard shortcuts<kbd>{primary} + /</kbd></button>
     <button id="logout" onclick={logout}>Sign out</button>
   </div>
+  {#if customizing}
+    <DictionaryOrder {names} {choices} apply={applyOrder} dismiss={closeOrder} />
+  {/if}
   <dialog id="shortcuts" bind:this={help} aria-labelledby="shortcut-title" onclose={() => input.focus()}>
     <div class="head">
       <h2 id="shortcut-title">Keyboard shortcuts</h2>

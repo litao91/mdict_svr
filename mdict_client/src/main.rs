@@ -68,6 +68,7 @@ struct Reader {
     list_scroll: ScrollHandle,
     source_scroll: ScrollHandle,
     menu: Option<Menu>,
+    order_editor: Option<ui::OrderEditor>,
     lookup: Option<Task<()>>,
     dwell: Option<Dwell>,
     desktop: Option<Task<()>>,
@@ -137,6 +138,7 @@ impl Reader {
             list_scroll: ScrollHandle::new(),
             source_scroll: ScrollHandle::new(),
             menu: None,
+            order_editor: None,
             lookup: None,
             dwell: None,
             desktop: None,
@@ -161,7 +163,7 @@ impl Reader {
             return;
         }
         let address = &self.address.read(cx).value;
-        let server = match Server::new(address, token) {
+        let mut server = match Server::new(address, token) {
             Ok(server) => server,
             Err(e) => {
                 self.notice = e.to_string();
@@ -205,7 +207,9 @@ impl Reader {
                 s.connecting = false;
                 match result {
                     Err(error) => s.notice = error.to_string(),
-                    Ok(mut catalog) => {
+                    Ok(catalog) => {
+                        server.ordered_lookup = catalog.ordered_lookup;
+                        let mut catalog = catalog.dictionaries;
                         catalog.insert(
                             0,
                             Dictionary {
@@ -222,6 +226,8 @@ impl Reader {
                         s.source_scroll.scroll_to_item(s.current);
                         s.prefs.endpoint = server.address().into();
                         s.prefs.dictionary = s.dictionaries[s.current].name.clone();
+                        let choices = s.prefs.choices(&s.dictionaries);
+                        server.all = settings::lookup_order(&s.dictionaries, &choices).into();
                         s.server = Some(server);
                         s.prefs.remember = remember && warning.is_empty();
                         s.notice = warning;
@@ -691,6 +697,9 @@ impl Reader {
                     s.hide_popup(cx);
                     match event {
                         mdict_hover::Event::Show(pos, word) => {
+                            if s.order_editor.is_some() {
+                                return None;
+                            }
                             let server = s.server.clone()?;
                             let dict = s.prefs.dictionary.clone();
                             let options = preview::options(pos, cx);

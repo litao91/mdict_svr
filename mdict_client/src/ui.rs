@@ -1,8 +1,10 @@
 mod gallery;
+mod order;
 mod pronunciation;
 mod saved;
 mod viewer;
 
+pub(crate) use order::OrderEditor;
 pub(crate) use viewer::Viewer;
 
 use super::{Menu, Reader, art::Icon, shortcuts};
@@ -341,6 +343,7 @@ impl Reader {
                             })
                             .when(self.current != i, |d| d.hover(|d| d.bg(rgb(ROLLOVER))))
                             .child(div().max_w(px(158.)).truncate().child(text.to_owned()))
+                            .when(i == 0, |row| row.children(self.subset_count()))
                             .on_click(cx.listener(move |s, _, _, cx| s.select(i, cx)))
                     })),
             )
@@ -422,34 +425,51 @@ impl Reader {
                         )
                 }));
         }
+        panel = panel.child(
+            row()
+                .id("customize-all")
+                .flex_none()
+                .h(px(32.))
+                .pl(px(28.))
+                .rounded_md()
+                .text_color(rgb(ACCENT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(ROLLOVER)))
+                .child("Customize All")
+                .on_click(cx.listener(|s, _, w, cx| s.customize(w, cx))),
+        );
         if sources {
-            return panel.children(self.dictionaries.iter().enumerate().map(|(i, d)| {
-                row()
-                    .id(("menu-dict", i))
-                    .flex_none()
-                    .h(px(32.))
-                    .rounded_md()
-                    .px_2()
-                    .gap_1()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(ROLLOVER)))
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .child(if self.current == i { "✓" } else { "" }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(d.label().to_owned()),
-                    )
-                    .when(i != 0, |v| {
-                        v.child(div().text_xs().child(d.entries.to_string()))
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| s.select(i, cx)))
-            }));
+            return panel.child(div().h(px(1.)).bg(rgb(LINE)).my_1()).children(
+                self.dictionaries.iter().enumerate().map(|(i, d)| {
+                    row()
+                        .id(("menu-dict", i))
+                        .flex_none()
+                        .h(px(32.))
+                        .rounded_md()
+                        .px_2()
+                        .gap_1()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(ROLLOVER)))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .child(if self.current == i { "✓" } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(d.label().to_owned()),
+                        )
+                        .when(i != 0, |v| {
+                            v.child(div().text_xs().child(d.entries.to_string()))
+                        })
+                        .when(i == 0, |row| row.children(self.subset_count()))
+                        .on_click(cx.listener(move |s, _, _, cx| s.select(i, cx)))
+                }),
+            );
         }
         let item = |id: &'static str, title: &'static str, on: bool| {
             row()
@@ -616,47 +636,64 @@ impl Reader {
         )
     }
 
-    fn entry(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut page = div()
-            .id("entry")
+    fn entry(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let pane = column()
             .h_full()
             .flex_1()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .px(px(if compact { 22. } else { 34. }))
-            .py(px(if compact { 18. } else { 26. }))
+            .pt(px(if compact { 18. } else { 26. }))
             .bg(white());
         if self.word.is_empty() || self.error.is_some() || self.lookup.is_some() {
-            return page.child(self.lookup_status(cx));
+            return pane.child(self.lookup_status(cx));
         }
         let size = self.prefs.font_size as f32;
         let mut heading = row().flex_1().min_w_0().flex_wrap().gap_4().child(
             div()
+                .max_w_full()
+                .line_clamp(2)
                 .text_size(px(size * 1.88))
                 .line_height(px(size * 2.35))
                 .font_weight(FontWeight::BOLD)
                 .child(self.word.clone()),
         );
-        if self.sections.len() == 1 {
+        // An All lookup needs a source label even when only one dictionary matched.
+        let inline = self.current != 0 && self.sections.len() == 1;
+        if inline {
             heading = heading.children(self.pronunciation(0, cx));
         }
-        page = page.child(
-            row().items_start().gap_2().child(heading).child(
-                self.save_button(cx)
-                    .mt(px(((size * 2.35 - 30.) / 2.).max(0.))),
-            ),
+        let pane = pane.child(
+            row()
+                .flex_none()
+                .items_start()
+                .gap_2()
+                .pb_2()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(heading)
+                .child(
+                    self.save_button(cx)
+                        .mt(px(((size * 2.35 - 30.) / 2.).max(0.))),
+                ),
         );
+        // Only the definitions scroll. Keep the word, bookmark and any
+        // single-dictionary pronunciation in the fixed header.
+        let mut page = div()
+            .id("entry")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .pb_6();
         if self.prefs.hover {
             page = page.on_scroll(cx.listener(|s, _, _, cx| s.end_dwell(cx)));
         }
         for (section, entry) in self.sections.iter().enumerate() {
-            if self.sections.len() > 1 {
+            if !inline {
                 page = page.child(
                     row()
                         .pt_4()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
+                        .when(section > 0, |d| d.border_t_1().border_color(rgb(LINE)))
                         .flex_wrap()
                         .gap_3()
                         .child(
@@ -691,7 +728,7 @@ impl Reader {
                 page = page.child(self.definition(section, compact, cx));
             }
         }
-        page
+        pane.child(page)
     }
 
     fn definition(&self, section: usize, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -802,6 +839,9 @@ impl Reader {
                 )
             })
             .when(self.menu.is_some(), |d| d.child(self.menu(cx)))
+            .when_some(self.order_editor.as_ref(), |d, editor| {
+                d.child(self.order_dialog(editor, cx))
+            })
             .when_some(self.enlarged, |d, viewer| {
                 d.children(self.image_viewer(viewer, cx))
             })
@@ -817,6 +857,9 @@ impl Render for Reader {
             .text_size(px(14.))
             .when(self.enlarged.is_some(), |d| {
                 d.capture_key_down(cx.listener(Self::viewer_key))
+            })
+            .when(self.order_editor.is_some(), |d| {
+                d.capture_key_down(cx.listener(Self::order_key))
             })
             .on_key_down(cx.listener(Self::key))
             .child(if self.editing {

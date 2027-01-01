@@ -26,10 +26,11 @@ data class ReaderState(
     val connecting: Boolean = false,
     val connectionError: String? = null,
     val sources: List<Source> = emptyList(),
+    val choices: List<Choice> = emptyList(),
     val dictionary: String = "",
     val query: String = "",
     val focusSearch: Boolean = false,
-    val suggestions: List<String> = emptyList(),
+    val suggestions: List<Suggestion> = emptyList(),
     val suggesting: Boolean = false,
     val suggestionError: String? = null,
     val recent: List<Term> = emptyList(),
@@ -44,7 +45,13 @@ data class ReaderState(
     val preparingAudio: Boolean = false,
     val textSize: Int = 18,
     val notice: String? = null,
-)
+) {
+    val order get() = lookupOrder(sources, choices)
+    val allLabel: String get() {
+        val count = choices.count { it.enabled }
+        return if (count in 1 until sources.size) "All · $count/${sources.size}" else "All dictionaries"
+    }
+}
 
 private val Exception.denied: Boolean
     get() = this is DictionaryError && (status == 401 || status == 403)
@@ -134,6 +141,7 @@ class ReaderModel(app: Application, private val store: LibraryStore) : AndroidVi
             server = api
             state = ReaderState(
                 url, Page.Search, remembered = store.hasToken, sources = sources,
+                choices = dictionaryChoices(sources, store.order(url)),
                 dictionary = dictionary, textSize = store.textSize, saved = store.saved(url), notice = warning
             )
             sharedWord?.let {
@@ -183,6 +191,7 @@ class ReaderModel(app: Application, private val store: LibraryStore) : AndroidVi
         val query = raw.take(160)
         val prefix = query.trim()
         val dict = state.dictionary
+        val order = state.order
         suggest?.cancel()
         state = state.copy(query = query, suggestions = emptyList(), suggestionError = null,
             suggesting = prefix.isNotEmpty())
@@ -190,7 +199,7 @@ class ReaderModel(app: Application, private val store: LibraryStore) : AndroidVi
         suggest = viewModelScope.launch {
             delay(180)
             try {
-                val matches = api.suggestions(prefix, dict)
+                val matches = api.suggestions(prefix, dict, order)
                 state = state.copy(suggestions = matches, suggesting = false)
             } catch (e: CancellationException) {
                 throw e
@@ -209,6 +218,23 @@ class ReaderModel(app: Application, private val store: LibraryStore) : AndroidVi
         } else {
             store.setDictionary(state.endpoint, name)
             state = state.copy(dictionary = name)
+            search(state.query)
+        }
+    }
+
+    fun customizeAll(draft: List<Choice>) {
+        if (server == null || draft.none { it.enabled }) return
+        val choices = dictionaryChoices(state.sources, draft)
+        val order = lookupOrder(state.sources, choices)
+        store.setOrder(state.endpoint, if (order.isEmpty()) emptyList() else choices)
+        state = state.copy(choices = choices)
+        if (state.page == Page.Settings) return
+        val term = state.term
+        if (term != null) {
+            open(term.copy(dictionary = ""))
+        } else {
+            store.setDictionary(state.endpoint, "")
+            state = state.copy(dictionary = "")
             search(state.query)
         }
     }
@@ -236,7 +262,7 @@ class ReaderModel(app: Application, private val store: LibraryStore) : AndroidVi
             lookingUp = true, canGoForward = history.hasNext)
         lookup = viewModelScope.launch {
             try {
-                val result = api.lookup(term)
+                val result = api.lookup(term, state.order)
                 if (result.isEmpty()) throw DictionaryError(404, "No definition found.")
                 state = state.copy(sections = result, recent = state.recent.withRecent(term), lookingUp = false)
             } catch (e: CancellationException) {

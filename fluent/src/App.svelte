@@ -11,10 +11,9 @@
   function route(path: string) {
     const url = new URL(path, location.origin)
     const query = new URLSearchParams(location.search)
-    for (const key of ['word', 'dict']) {
-      const value = query.get(key)
-      if (value) url.searchParams.set(key, value)
-    }
+    const word = query.get('word')
+    if (word) url.searchParams.set('word', word)
+    for (const name of query.getAll('dict')) if (name) url.searchParams.append('dict', name)
     return url
   }
 

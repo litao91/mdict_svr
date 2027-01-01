@@ -19,7 +19,7 @@ pub use text::decode_record;
 
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{parse_document, ParseOpts};
-use markup5ever_rcdom::RcDom;
+use markup5ever_rcdom::{Handle, RcDom};
 
 /// MDict stores some entries as a bare `@@@LINK=<target>` redirect instead of
 /// HTML — 24,298 of OALD9's records, 29% of that dictionary.
@@ -44,6 +44,40 @@ fn redirect_stub(record: &str) -> Option<String> {
 
 /// Convert an HTML fragment to Markdown.
 pub fn html_to_markdown(html: &str) -> String {
+    convert(html, false)
+}
+
+/// For autocomplete, prefer an explicitly marked sense over inflection
+/// tables, publisher navigation and examples preceding the first definition.
+pub(crate) fn first_sense_markdown(html: &str) -> String {
+    convert(html, true)
+}
+
+fn first_definition(root: &Handle) -> Option<Handle> {
+    let mut stack = vec![root.clone()];
+    while let Some(node) = stack.pop() {
+        if let Some(el) = node::El::new(&node) {
+            if filter::dropped_tag(el.tag) || filter::is_hidden(&el) || filter::is_chrome(&el) {
+                continue;
+            }
+            if el.has_any_class(&[
+                "def",
+                "def-g",
+                "definition",
+                "meaning",
+                "dcb",
+                "dcn",
+                "collinsMajorTrans",
+            ]) {
+                return Some(node.clone());
+            }
+        }
+        stack.extend(node.children.borrow().iter().rev().cloned());
+    }
+    None
+}
+
+fn convert(html: &str, preview: bool) -> String {
     // Records are stored NUL-terminated; `decode_record` strips that, but the CLI
     // and HTTP paths can hand over anything.
     let html = html.trim_end_matches('\0');
@@ -51,8 +85,13 @@ pub fn html_to_markdown(html: &str) -> String {
         return stub;
     }
     let dom = parse_document(RcDom::default(), ParseOpts::default()).one(StrTendril::from(html));
-    let mut writer = emit::Writer::new(html.len());
-    writer.run(&dom.document);
+    let sense = if preview {
+        first_definition(&dom.document)
+    } else {
+        None
+    };
+    let mut writer = emit::Writer::new(if sense.is_some() { 256 } else { html.len() });
+    writer.run(sense.as_ref().unwrap_or(&dom.document));
     emit::normalize(&writer.finish())
 }
 

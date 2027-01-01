@@ -183,44 +183,50 @@ impl Entry {
             let Some(sections) = md.strip_prefix(heading).filter(|s| s.contains(divider)) else {
                 continue;
             };
-            let mut combined = Self::default();
-            let mut text = String::new();
-            for section in sections.split(divider) {
-                let Some((source, body)) = section.split_once('\n') else {
-                    continue;
-                };
+            return Self::combine(sections.split(divider).filter_map(|section| {
+                let (source, body) = section.split_once('\n')?;
                 let mut entry = Self::single(word, body);
-                if entry.text.trim().is_empty() {
-                    continue;
-                }
                 entry.name = source.to_string();
-                combined.styles.push((
-                    entry.append_heading(&mut text),
-                    HighlightStyle {
-                        color: Some(rgb(MUTED).into()),
-                        font_weight: Some(FontWeight::SEMIBOLD),
-                        ..Default::default()
-                    },
-                ));
-                let at = text.len();
-                text.push_str(&entry.text);
-                combined.styles.extend(
-                    entry
-                        .styles
-                        .into_iter()
-                        .map(|(r, v)| (r.start + at..r.end + at, v)),
-                );
-                combined.links.extend(
-                    entry
-                        .links
-                        .into_iter()
-                        .map(|(r, v)| (r.start + at..r.end + at, v)),
-                );
-            }
-            combined.text = text.into();
-            return combined;
+                Some(entry)
+            }));
         }
         Self::single(word, md)
+    }
+
+    // Preserve source headings, links and styles in previews, including on
+    // older servers where each dictionary was fetched separately.
+    pub fn combine(entries: impl IntoIterator<Item = Self>) -> Self {
+        let mut combined = Self::default();
+        let mut text = String::new();
+        for entry in entries {
+            if entry.text.trim().is_empty() {
+                continue;
+            }
+            combined.styles.push((
+                entry.append_heading(&mut text),
+                HighlightStyle {
+                    color: Some(rgb(MUTED).into()),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            ));
+            let at = text.len();
+            text.push_str(&entry.text);
+            combined.styles.extend(
+                entry
+                    .styles
+                    .into_iter()
+                    .map(|(r, v)| (r.start + at..r.end + at, v)),
+            );
+            combined.links.extend(
+                entry
+                    .links
+                    .into_iter()
+                    .map(|(r, v)| (r.start + at..r.end + at, v)),
+            );
+        }
+        combined.text = text.into();
+        combined
     }
 
     fn single(word: &str, md: &str) -> Self {

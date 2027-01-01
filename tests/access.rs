@@ -209,6 +209,157 @@ async fn token_and_session_access() {
 }
 
 #[tokio::test]
+async fn ordered_dictionary_selection_applies_before_lookup_and_suggestions() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = AuthStore::open(dir.path().join("auth.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let (_, token) = auth.generate("ordered").await.unwrap();
+    let entries = ["A", "B", "C, & 中文"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| DictEntry {
+            name: name.to_owned(),
+            dict: store(
+                &dir,
+                &format!("{i}.qmd"),
+                KIND_HTML,
+                &[
+                    ("cat", ["first", "second", "third"][i].as_bytes()),
+                    (["cart", "cabin", "car"][i], b"another entry"),
+                    ("alias", "⇒ <a href='entry://cat'>cat</a>".as_bytes()),
+                    ("loop", "⇒ <a href='entry://loop'>loop</a>".as_bytes()),
+                    (
+                        "leaf",
+                        [
+                            "<span class='def'>a part of a plant</span>",
+                            "<a href='/res/B/leaf.mp3'>leaf</a>",
+                            "<p>noun</p><p>/liːf/</p>",
+                        ][i]
+                            .as_bytes(),
+                    ),
+                ],
+            ),
+            res: None,
+        })
+        .collect();
+    let app = router(Arc::new(AppState::new(
+        Arc::new(Registry::new(entries)),
+        auth,
+        None,
+    )));
+    let selection = "dict=C%2C+%26+%E4%B8%AD%E6%96%87&dict=A&dict=A";
+    let catalog = call(&app, "GET", "/dicts", &token, "").await;
+    let body = to_bytes(catalog.into_body(), 4096).await.unwrap();
+    let catalog: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(catalog["ordered_lookup"], true);
+
+    let navigation = Request::get("/word/cat?dict=B&dict=A")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("sec-fetch-dest", "document")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(navigation).await.unwrap();
+    let target = response.headers()[header::LOCATION].to_str().unwrap();
+    assert_eq!(target, "/?word=cat&dict=B&dict=A");
+    let sign_in = call(&app, "GET", target, "", "").await;
+    assert_eq!(
+        sign_in.headers()[header::LOCATION],
+        "/login?word=cat&dict=B&dict=A"
+    );
+
+    for format in ["md", "html", "json", "reader"] {
+        for route in ["lookup?word=cat&", "word/cat?"] {
+            let uri = format!("/{route}{selection}&format={format}");
+            let result = call(&app, "GET", &uri, &token, "").await;
+            assert_eq!(result.status(), 200, "{uri}");
+            assert_eq!(
+                result.headers()["x-dictionary"].as_bytes(),
+                "C, & 中文,A".as_bytes()
+            );
+            let body = to_bytes(result.into_body(), 4096).await.unwrap();
+            let text = std::str::from_utf8(&body).unwrap();
+            assert!(text.find("third").unwrap() < text.find("first").unwrap());
+            assert!(!text.contains("second"));
+            assert_eq!(text.matches("first").count(), 1);
+        }
+    }
+    for (query, expected) in [
+        ("prefix=ca", serde_json::json!(["car", "cart", "cat"])),
+        ("q=ca&limit=1", serde_json::json!(["car"])),
+        ("q=ca*", serde_json::json!(["car", "cat", "cart"])),
+    ] {
+        let uri = format!("/suggest?{query}&{selection}");
+        let result = call(&app, "GET", &uri, &token, "").await;
+        assert_eq!(result.status(), 200);
+        let body = to_bytes(result.into_body(), 1024).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["words"], expected);
+        assert!(data.get("previews").is_none());
+    }
+    for (query, name, definition) in [
+        (selection, "C, & 中文", "third"),
+        ("dict=A&dict=B", "A", "first"),
+        ("dict=B", "B", "second"),
+    ] {
+        let uri = format!("/suggest?q=ca&preview=true&{query}");
+        let response = call(&app, "GET", &uri, &token, "").await;
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let previews = &data["previews"];
+        assert_eq!(previews["cat"]["dictionary"], name);
+        assert_eq!(previews["cat"]["text"], definition);
+        assert_eq!(
+            previews.as_object().unwrap().len(),
+            data["words"].as_array().unwrap().len()
+        );
+        if query == selection {
+            assert_eq!(previews["cart"]["dictionary"], "A");
+            assert!(previews.get("cabin").is_none());
+        }
+    }
+    for (word, expected) in [("alias", Some("third")), ("loop", None)] {
+        let uri = format!("/suggest?q={word}&preview=true&{selection}");
+        let response = call(&app, "GET", &uri, &token, "").await;
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["previews"][word]["text"].as_str(), expected);
+    }
+    // With no readable meaning in B or C, only include A's preview if it is selected.
+    for (query, source) in [
+        ("dict=B", None),
+        ("dict=B&dict=A", Some("A")),
+        (selection, Some("A")),
+    ] {
+        let uri = format!("/suggest?q=lea&preview=true&{query}");
+        let response = call(&app, "GET", &uri, &token, "").await;
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["words"], serde_json::json!(["leaf"]));
+        assert_eq!(data["previews"]["leaf"]["dictionary"].as_str(), source);
+    }
+    for uri in [
+        format!("/lookup?word=cabin&{selection}"),
+        "/lookup?word=cat&dict=A&dict=unknown".into(),
+        "/suggest?q=ca&dict=unknown".into(),
+    ] {
+        assert_eq!(call(&app, "GET", &uri, &token, "").await.status(), 404);
+    }
+    for (query, names) in [
+        ("", "A,B,C, & 中文"),
+        ("&except=B", "A,C, & 中文"),
+        ("&dict=B&except=B", "B"),
+    ] {
+        let uri = format!("/lookup?word=cat{query}");
+        let result = call(&app, "GET", &uri, &token, "").await;
+        assert_eq!(
+            result.headers()["x-dictionary"].as_bytes(),
+            names.as_bytes()
+        );
+    }
+}
+
+#[tokio::test]
 async fn non_ascii_dictionary_name() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index.qmd");

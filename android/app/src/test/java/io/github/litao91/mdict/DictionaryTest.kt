@@ -24,6 +24,64 @@ class DictionaryTest {
         assertFalse(url.toString().contains("example_test_token"))
     }
 
+    @Test fun customizedAllFollowsNamesAcrossCatalogChanges() {
+        val sources = listOf(Source("A", 1), Source("B", 1), Source("C, & 中文", 2))
+        val full = dictionaryChoices(sources, emptyList())
+        assertTrue(lookupOrder(sources, full).isEmpty())
+        assertEquals(listOf("C, & 中文", "B", "A"), lookupOrder(sources, full.reversed()))
+        val custom = listOf(Choice("C, & 中文"), Choice("B", false), Choice("A"))
+        assertEquals(custom, ReaderJson.order(ReaderJson.encodeOrder(custom)))
+        assertEquals(custom, dictionaryChoices(sources, custom + custom))
+        val changed = listOf(Source("New", 1), sources[1], sources[2])
+        assertEquals(listOf("C, & 中文"), lookupOrder(changed, dictionaryChoices(changed, custom)))
+        assertEquals(listOf("C, & 中文", "B", "New"),
+            lookupOrder(changed, dictionaryChoices(changed, full.reversed())))
+        assertEquals(listOf(Choice("B")), dictionaryChoices(listOf(sources[1]), custom))
+    }
+
+    @Test fun combinedRequestsPreserveOrderAndSingleLookupsOverrideIt() {
+        val names = listOf("C, & 中文", "A")
+        val term = Term("berry")
+        assertEquals(names, api.lookupUrl(term, names).queryParameterValues("dict"))
+        assertEquals(listOf("B"), api.lookupUrl(term.copy(dictionary = "B"), names).queryParameterValues("dict"))
+        MockWebServer().use { http ->
+            fun json(body: String) = MockResponse().addHeader("Content-Type", "application/json").setBody(body)
+            http.enqueue(json("""{"ordered_lookup":true,"dictionaries":[{"name":"A"},{"name":"B"},{"name":"C, & 中文"}]}"""))
+            http.enqueue(json("""{"words":["berry"],"previews":{"berry":{"dictionary":"C, & 中文","text":"A small fruit."}}}"""))
+            http.enqueue(json("""[{"name":"C, & 中文","runs":[{"text":"one"}]},{"name":"A","runs":[{"text":"two"}]}]"""))
+            val client = DictionaryApi(http.url("/"), "test")
+            runBlocking {
+                assertEquals(3, client.sources().size)
+                assertEquals(listOf(Suggestion("berry", "C, & 中文", "A small fruit.")), client.suggestions("be", "", names))
+                assertEquals(names, client.lookup(term, names).map { it.name })
+            }
+            assertEquals("/dicts", http.takeRequest().path)
+            val request = http.takeRequest().requestUrl!!
+            assertEquals(names, request.queryParameterValues("dict"))
+            assertEquals("true", request.queryParameter("preview"))
+            assertEquals(names, http.takeRequest().requestUrl!!.queryParameterValues("dict"))
+        }
+    }
+
+    @Test fun olderServersReceiveOnlySelectedNamesAndMayMissAWord() {
+        MockWebServer().use { http ->
+            fun json(body: String) = MockResponse().addHeader("Content-Type", "application/json").setBody(body)
+            http.enqueue(json("""{"words":["pear","peel"]}"""))
+            http.enqueue(json("""{"words":["pear","peach"]}"""))
+            http.enqueue(MockResponse().setResponseCode(404))
+            http.enqueue(json("""[{"name":"A","runs":[{"text":"fruit"}]}]"""))
+            val client = DictionaryApi(http.url("/"), "test")
+            val order = listOf("C", "A")
+            runBlocking {
+                assertEquals(listOf("peach", "pear", "peel"), client.suggestions("pe", "", order).map(Suggestion::word))
+                assertEquals("A", client.lookup(Term("pear"), order).single().name)
+            }
+            for (name in order + order) {
+                assertEquals(listOf(name), http.takeRequest().requestUrl!!.queryParameterValues("dict"))
+            }
+        }
+    }
+
     @Test fun rejectCredentialsAndAmbiguousServerUrls() {
         for (endpoint in listOf("foo", "ftp://host", "http://user:pass@host/", "http://host?p=1",
             "https://host/#fragment", "http://host:90000/", "https://host\\other")) {
@@ -75,9 +133,11 @@ class DictionaryTest {
     }
 
     @Test fun parsesOldAndCurrentSuggestions() {
-        assertEquals(listOf("a","ab"), ReaderJson.suggestions("""{"words":["a","ab","a"]}"""))
-        assertEquals(listOf("apple"), ReaderJson.suggestions("""{"suggestions":["apple"],"words":["wrong"]}"""))
-        val dicts = ReaderJson.sources("""{"dictionaries":[{"name":"One","entries":3294967300}]}""")
+        assertEquals(listOf(Suggestion("a"), Suggestion("ab")), ReaderJson.suggestions("""{"words":["a","ab","a"]}"""))
+        assertEquals(listOf(Suggestion("apple")), ReaderJson.suggestions("""{"suggestions":["apple"],"words":["wrong"]}"""))
+        val previews = ReaderJson.suggestions("""{"words":["梨","pear"],"previews":{"pear":null,"梨":{"dictionary":"中文","text":"梨树的果实"}}}""")
+        assertEquals(listOf(Suggestion("梨", "中文", "梨树的果实"), Suggestion("pear")), previews)
+        val dicts = ReaderJson.catalog("""{"dictionaries":[{"name":"One","entries":3294967300}]}""").sources
         assertEquals(3294967300L, dicts.single().entries)
     }
 
@@ -166,12 +226,20 @@ class DictionaryTest {
         val real = DictionaryApi(serverUrl(endpoint!!), File(tokenFile!!).readText().trim())
         runBlocking {
             assertTrue(real.sources().any { it.name == "CALD4" })
-            assertTrue("apple" in real.suggestions("appl", "CALD4"))
+            val suggestion = real.suggestions("appl", "CALD4").first { it.word == "apple" }
+            assertEquals("CALD4", suggestion.dictionary)
+            assertTrue(suggestion.meaning.contains("fruit"))
             val apple = real.lookup(Term("apple", "CALD4")).single()
             assertTrue(apple.text.contains("fruit"))
             assertTrue(real.image(apple.images.first()).size > 1000)
             assertTrue(real.recording(apple.audio.first()).size > 500)
-            assertTrue(real.lookup(Term("apple")).size > 1)
+            val all = real.lookup(Term("apple"))
+            assertTrue(all.size > 1)
+            val reversed = all.take(2).map { it.name }.reversed()
+            assertEquals(reversed, real.lookup(Term("apple"), reversed).map { it.name })
+            val first = real.suggestions("appl", "", reversed).first { it.word == "apple" }
+            assertEquals(reversed.first(), first.dictionary)
+            assertTrue(first.meaning.isNotBlank())
         }
     }
 }

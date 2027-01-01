@@ -69,7 +69,7 @@ private fun SearchBox(
 }
 
 @Composable
-private fun SourceRow(source: Source, selected: Boolean, choose: () -> Unit) {
+private fun SourceRow(source: Source, selected: Boolean, label: String = source.name, choose: () -> Unit) {
     val accent = if (selected) tones.primary else tones.onSurfaceVariant
     Row(Modifier.fillMaxWidth().clickable(onClick = choose)
         .padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -80,7 +80,7 @@ private fun SourceRow(source: Source, selected: Boolean, choose: () -> Unit) {
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(source.name.ifEmpty { "All dictionaries" }, fontWeight = FontWeight.Medium, fontSize = 16.sp,
+            Text(label, fontWeight = FontWeight.Medium, fontSize = 16.sp,
                 lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (selected) tones.primary else tones.onSurface)
             Spacer(Modifier.height(2.dp))
@@ -95,8 +95,9 @@ private fun SourceRow(source: Source, selected: Boolean, choose: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SourcePicker(state: ReaderState, select: (String) -> Unit, compact: Boolean = false) {
+fun SourcePicker(state: ReaderState, select: (String) -> Unit, customize: (List<Choice>) -> Unit, compact: Boolean = false) {
     var visible by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     Surface(
         onClick = { focus.clearFocus(); visible = true },
@@ -111,17 +112,20 @@ fun SourcePicker(state: ReaderState, select: (String) -> Unit, compact: Boolean 
             verticalAlignment = Alignment.CenterVertically) {
             Glyph(Symbol.Stack, "Choose dictionary", size = 18.dp)
             Spacer(Modifier.width(8.dp))
-            Text(state.dictionary.ifEmpty { "All dictionaries" }, Modifier.weight(1f, fill = false),
+            Text(state.dictionary.ifEmpty { state.allLabel }, Modifier.weight(1f, fill = false),
                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(6.dp))
             Glyph(Symbol.Down, size = 16.dp)
         }
     }
 
-    if (visible) {
+    if (editing) {
+        DictionaryOrderSheet(state, customize) { editing = false }
+    } else if (visible) {
         var filter by remember { mutableStateOf("") }
-        val all = remember(state.sources) {
-            listOf(Source("", state.sources.sumOf { it.entries })) + state.sources
+        val all = remember(state.sources, state.choices) {
+            val selected = state.choices.filter { it.enabled }.map { it.name }.toSet()
+            listOf(Source("", state.sources.filter { it.name in selected }.sumOf { it.entries })) + state.sources
         }
         val shown = all.filter { it.name.ifEmpty { "All dictionaries" }.contains(filter.trim(), true) }
         fun choose(name: String) {
@@ -134,7 +138,8 @@ fun SourcePicker(state: ReaderState, select: (String) -> Unit, compact: Boolean 
             Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("Choose dictionary", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Dictionaries", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { visible = false; editing = true }) { Text("Customize All") }
                     Action(Symbol.Close, "Close dictionaries") { visible = false }
                 }
                 SearchBox(filter, "Filter dictionaries", { filter = it },
@@ -146,7 +151,9 @@ fun SourcePicker(state: ReaderState, select: (String) -> Unit, compact: Boolean 
                         Text("No matching dictionaries", Modifier.padding(22.dp), color = tones.onSurfaceVariant)
                     }
                     items(shown, key = { it.name }) { source ->
-                        SourceRow(source, source.name == state.dictionary) { choose(source.name) }
+                        SourceRow(source, source.name == state.dictionary, source.name.ifEmpty { state.allLabel }) {
+                            choose(source.name)
+                        }
                     }
                 }
             }
@@ -182,12 +189,34 @@ fun SearchScreen(state: ReaderState, model: ReaderModel) {
 }
 
 @Composable
+private fun SuggestionText(
+    match: Suggestion?, showSource: Boolean, modifier: Modifier,
+    title: @Composable RowScope.() -> Unit
+) {
+    val preview = match?.takeIf { it.meaning.isNotBlank() }
+    val secondary = LocalContentColor.current.copy(alpha = .76f)
+    Column(modifier.padding(vertical = if (preview == null) 0.dp else 9.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            title()
+            if (showSource && preview != null && preview.dictionary.isNotBlank()) {
+                Text(preview.dictionary, Modifier.padding(start = 8.dp).widthIn(max = 96.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = secondary)
+            }
+        }
+        if (preview != null) {
+            Text(preview.meaning, Modifier.padding(top = 3.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                fontSize = 14.sp, lineHeight = 18.sp, color = secondary)
+        }
+    }
+}
+
+@Composable
 private fun SearchContent(state: ReaderState, model: ReaderModel, compact: Boolean) {
     val list = rememberLazyListState()
     val focus = remember { FocusRequester() }
     val keyboard = LocalFocusManager.current
     val prefix = state.query.trim()
-    LaunchedEffect(prefix, state.dictionary) { list.scrollToItem(0) }
+    LaunchedEffect(prefix, state.dictionary, state.choices) { list.scrollToItem(0) }
     LaunchedEffect(state.focusSearch) {
         if (state.focusSearch) {
             focus.requestFocus()
@@ -214,10 +243,10 @@ private fun SearchContent(state: ReaderState, model: ReaderModel, compact: Boole
                     Spacer(Modifier.width(10.dp))
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    SourcePicker(state, ::select, compact)
+                    SourcePicker(state, ::select, model::customizeAll, compact)
                 }
             }
-            val hint = if (compact) state.dictionary.ifEmpty { "All dictionaries" } else "Search for a word"
+            val hint = if (compact) state.dictionary.ifEmpty { state.allLabel } else "Search for a word"
             val field = Modifier.padding(top = if (compact) 0.dp else 76.dp, end = if (compact) 62.dp else 0.dp)
             SearchBox(state.query, hint, model::search, field.focusRequester(focus)) {
                 if (prefix.isNotEmpty()) open(prefix)
@@ -246,21 +275,25 @@ private fun SearchContent(state: ReaderState, model: ReaderModel, compact: Boole
                     }
                 }
             } else {
+                val exact = state.suggestions.firstOrNull { it.word.equals(prefix, ignoreCase = true) }
+                val showSource = state.dictionary.isEmpty()
                 item {
                     Surface(onClick = { open(prefix) }, shape = RoundedCornerShape(14.dp),
                         color = tones.primaryContainer, contentColor = tones.onPrimaryContainer) {
                         Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 54.dp).padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            val action = if (compact) "“$prefix” in " + state.dictionary.ifEmpty { "all dictionaries" }
+                            val action = if (compact) "“$prefix” in " + state.dictionary.ifEmpty { state.allLabel }
                                 else "Look up “$prefix”"
-                            Text(action, Modifier.weight(1f), maxLines = if (compact) 1 else 2,
-                                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                            SuggestionText(exact, showSource, Modifier.weight(1f)) {
+                                Text(action, Modifier.weight(1f), maxLines = if (compact) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                            }
                             Spacer(Modifier.width(12.dp))
                             Glyph(Symbol.Next)
                         }
                     }
                 }
-                val matches = state.suggestions.filterNot { it.equals(prefix, ignoreCase = true) }
+                val matches = state.suggestions.filterNot { it.word.equals(prefix, ignoreCase = true) }
                 when {
                     state.suggesting -> item { Loading("Finding matches…") }
                     state.suggestionError != null -> item {
@@ -269,18 +302,21 @@ private fun SearchContent(state: ReaderState, model: ReaderModel, compact: Boole
                     }
                     matches.isNotEmpty() -> {
                         item { if (compact) Spacer(Modifier.height(6.dp)) else GroupTitle("Suggestions") }
-                        itemsIndexed(matches, key = { _, word -> word }) { index, word ->
+                        itemsIndexed(matches, key = { _, item -> item.word }) { index, match ->
+                            val word = match.word
                             ListTile(index, matches.size) {
                                 Row(Modifier.fillMaxWidth().clickable { open(word) }.padding(start = 16.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    Text(buildAnnotatedString {
-                                        if (word.startsWith(prefix, true)) {
-                                            withStyle(SpanStyle(tones.primary, fontWeight = FontWeight.SemiBold)) {
-                                                append(word.take(prefix.length))
-                                            }
-                                            append(word.drop(prefix.length))
-                                        } else append(word)
-                                    }, Modifier.weight(1f), fontSize = 17.sp)
+                                    SuggestionText(match, showSource, Modifier.weight(1f)) {
+                                        Text(buildAnnotatedString {
+                                            if (word.startsWith(prefix, true)) {
+                                                withStyle(SpanStyle(tones.primary, fontWeight = FontWeight.SemiBold)) {
+                                                    append(word.take(prefix.length))
+                                                }
+                                                append(word.drop(prefix.length))
+                                            } else append(word)
+                                        }, Modifier.weight(1f), fontSize = 17.sp)
+                                    }
                                     IconButton({ model.search(word) }) {
                                         Glyph(Symbol.FillSearch, "Use $word in search", 18.dp, tones.onSurfaceVariant)
                                     }
@@ -352,6 +388,8 @@ fun SavedScreen(state: ReaderState, model: ReaderModel) {
 @Composable
 fun SettingsScreen(state: ReaderState, model: ReaderModel) {
     var confirm by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    if (editing) DictionaryOrderSheet(state, model::customizeAll) { editing = false }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
         item {
             PageHeading("Settings")
@@ -381,6 +419,15 @@ fun SettingsScreen(state: ReaderState, model: ReaderModel) {
             GroupTitle("Reading")
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable { editing = true }.heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Customize All", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                        Text(state.choices.count { it.enabled }.toString() + " of " + state.sources.size,
+                            color = tones.onSurfaceVariant, fontSize = 14.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Glyph(Symbol.Right, size = 18.dp)
+                    }
+                    HorizontalDivider(color = tones.outlineVariant)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Definition size", Modifier.weight(1f), fontWeight = FontWeight.Medium)
                         ReadingSize(state.textSize, model::resize)

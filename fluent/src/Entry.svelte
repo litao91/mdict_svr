@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import { MediaQuery } from 'svelte/reactivity'
   import Gallery from './Gallery.svelte'
   import Original from './Original.svelte'
   import { lookupURL, plainText, recordingLabels, resourceURL, wordAt, type Definition, type Section } from './reader'
 
-  let { data, current, dictionary, fontSize, hover, follow, searchAll, notify, preview, keydown, saved, onSave }: {
+  let { data, current, dictionary, linked, fontSize, hover, follow, searchAll, notify, preview, keydown, saved, onSave }: {
     data: Definition
     current: string
     dictionary: string
+    linked: string[]
     fontSize: number
     hover: boolean
     follow: (word: string) => void
@@ -21,7 +23,11 @@
 
   let definition: HTMLDivElement
   let original = $state<Original>()
-  let single = $derived(Array.isArray(data) && data.length === 1 ? data[0] : undefined)
+  const shortScreen = new MediaQuery('(max-height: 480px)')
+  const single = $derived(Array.isArray(data) && data.length === 1 ? data[0] : undefined)
+  // In All, even a lone match needs its source label. On short screens keep
+  // recordings in the scrollable content so the word leaves room to read.
+  const inline = $derived(dictionary && !shortScreen.current ? single : undefined)
   let audio: HTMLAudioElement | undefined
   let playing = $state('')
   let loading = $state(false)
@@ -215,7 +221,7 @@
   <div class="entry-heading">
     <div class="head">
       <h1 id="headword">{current}</h1>
-      {#if single}<span id="ipa">{@render pronunciation(single)}</span>{/if}
+      {#if inline}<span id="ipa">{@render pronunciation(inline)}</span>{/if}
     </div>
     <button id="save-word" aria-pressed={saved} aria-label="Save word"
       title={saved ? 'Remove from saved words' : 'Save word in this browser'} onclick={onSave}>
@@ -223,27 +229,27 @@
       <span>{saved ? 'Saved' : 'Save'}</span>
     </button>
   </div>
-  {#if single}{@render recordingDetails(single)}{/if}
-  {#if single?.part}<div id="part" class="part">{single.part}</div>{/if}
-  {#if single?.audio.length && !single.images.length && !single.runs.some(run => run.text.trim())}
-    <div class="audio-only">
-      This entry has recordings only.
-      {#if dictionary}<button onclick={searchAll}>Look up in All</button>{/if}
-    </div>
-  {/if}
+  {#if inline}{@render recordingDetails(inline)}{/if}
+  {#if inline?.part}<div id="part" class="part">{inline.part}</div>{/if}
   <!-- Clicking plain text is an additional pointer shortcut. Links and controls are keyboard accessible. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div id="definition" bind:this={definition} onclick={clickWord} onpointermove={point} onpointerleave={hidePreview}>
     {#if Array.isArray(data)}
       {#each data as section}
         <div class="sense">
-          {#if !single}
+          {#if !inline}
             <div class="source-name">
               <strong>{section.name}</strong>
               {@render pronunciation(section)}
             </div>
             {@render recordingDetails(section)}
             {#if section.part}<div class="part">{section.part}</div>{/if}
+          {/if}
+          {#if single?.audio.length && !single.images.length && !single.runs.some(run => run.text.trim())}
+            <div class="audio-only">
+              This entry has recordings only.
+              {#if dictionary}<button onclick={searchAll}>Look up in All</button>{/if}
+            </div>
           {/if}
           {#if section.images.length}
             <div class="illustrations">
@@ -263,7 +269,7 @@
             <div class="entry-text">
               {#each section.runs as run}
                 {#if run.link}
-                  <a href={lookupURL(run.link, dictionary)} data-word={run.link} class:bold={run.bold} class:italic={run.italic}>{run.text}</a>
+                  <a href={lookupURL(run.link, dictionary, linked)} data-word={run.link} class:bold={run.bold} class:italic={run.italic}>{run.text}</a>
                 {:else if run.bold || run.italic}
                   <span class:bold={run.bold} class:italic={run.italic}>{run.text}</span>
                 {:else}
@@ -275,6 +281,9 @@
         </div>
       {/each}
     {:else}
+      {#if !dictionary && data.dictionaries.length === 1}
+        <div class="source-name"><strong>{data.dictionaries[0]}</strong></div>
+      {/if}
       <Original bind:this={original} html={data.html} {fontSize} {follow} {play} {keydown} />
     {/if}
   </div>

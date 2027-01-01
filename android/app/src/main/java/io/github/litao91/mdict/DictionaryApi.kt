@@ -45,12 +45,15 @@ class DictionaryApi(val base: HttpUrl, private val token: String) {
 
     private fun route(name: String) = base.newBuilder().addPathSegment(name)
 
-    private fun HttpUrl.Builder.dictionary(name: String) = apply {
+    private var orderedLookup = false
+
+    private fun HttpUrl.Builder.dictionary(name: String, order: List<String> = emptyList()) = apply {
         if (name.isNotEmpty()) addQueryParameter("dict", name)
+        else order.forEach { addQueryParameter("dict", it) }
     }
 
-    internal fun lookupUrl(term: Term): HttpUrl = route("lookup")
-        .addQueryParameter("word", term.word).dictionary(term.dictionary)
+    internal fun lookupUrl(term: Term, order: List<String> = emptyList()): HttpUrl = route("lookup")
+        .addQueryParameter("word", term.word).dictionary(term.dictionary, order)
         .addQueryParameter("format", "reader").build()
 
     internal fun resourceUrl(media: Resource, transcode: Boolean = false): HttpUrl {
@@ -126,14 +129,42 @@ class DictionaryApi(val base: HttpUrl, private val token: String) {
         }
     }
 
-    suspend fun sources() = json(route("dicts").build(), ReaderJson::sources)
+    suspend fun sources(): List<Source> {
+        val catalog = json(route("dicts").build(), ReaderJson::catalog)
+        orderedLookup = catalog.orderedLookup
+        return catalog.sources
+    }
 
-    suspend fun suggestions(prefix: String, dictionary: String) = json(
-        route("suggest").addQueryParameter("q", prefix).dictionary(dictionary)
-            .addQueryParameter("limit", "30").build(), ReaderJson::suggestions
-    )
+    suspend fun suggestions(prefix: String, dictionary: String, order: List<String> = emptyList()): List<Suggestion> {
+        // Older servers accept only one dict parameter per request.
+        if (!orderedLookup && dictionary.isEmpty() && order.size > 1) {
+            val words = linkedMapOf<String, Suggestion>()
+            for (name in order) {
+                for (item in suggestions(prefix, name)) words.getOrPut(item.word) { item }
+                if (words.size >= 30) break
+            }
+            val result = words.values.take(30)
+            return if ('*' in prefix || '?' in prefix) result else result.sortedBy { it.word }
+        }
+        return json(
+            route("suggest").addQueryParameter("q", prefix).dictionary(dictionary, order)
+                .addQueryParameter("limit", "30").addQueryParameter("preview", "true").build(), ReaderJson::suggestions
+        )
+    }
 
-    suspend fun lookup(term: Term) = json(lookupUrl(term), ReaderJson::sections)
+    suspend fun lookup(term: Term, order: List<String> = emptyList()): List<Section> {
+        if (!orderedLookup && term.dictionary.isEmpty() && order.size > 1) {
+            return order.flatMap { name ->
+                try {
+                    lookup(term.copy(dictionary = name))
+                } catch (e: DictionaryError) {
+                    if (e.status != 404) throw e
+                    emptyList()
+                }
+            }
+        }
+        return json(lookupUrl(term, order), ReaderJson::sections)
+    }
     suspend fun image(media: Resource) = get(resourceUrl(media), "image/*", 12L * 1024 * 1024)
     suspend fun recording(media: Resource, transcode: Boolean = false) =
         get(resourceUrl(media, transcode), "audio/*", 16L * 1024 * 1024)

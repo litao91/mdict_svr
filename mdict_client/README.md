@@ -105,6 +105,20 @@ Desktop hover is implemented for Windows and macOS only.
    forget** removes the local credential.
    Revoke API access on the server with `mdict_svr token revoke <ID>`.
 
+### Customize All
+
+Open the double chevron or sliders menu and choose **Customize All**. Check
+the dictionaries to include and use the arrow buttons to arrange their results.
+You can also use **↑** and **↓** to move through the list, **Space** to toggle
+a dictionary, and **Alt+↑** or **Alt+↓** to reorder it. **Enter** applies the
+draft and **Esc** cancels it.
+
+**Apply** switches to **All** and refreshes the current word. Suggestions
+and hover previews follow the selection. The headword and bookmark stay at
+the top while definitions scroll. Unchecked dictionaries remain available
+individually. **Reset** followed by **Apply** restores the server order.
+Preferences are stored locally for each server address.
+
 ### Saved words and history
 
 Select **Save** beside a headword or press **Ctrl+D** to keep it. **Saved**

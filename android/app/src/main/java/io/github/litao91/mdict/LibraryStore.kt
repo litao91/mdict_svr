@@ -23,6 +23,17 @@ class LibraryStore(context: Context, file: String = "library") {
     fun setDictionary(server: String, name: String) =
         prefs.edit().putString("dictionary:$server", name).apply()
 
+    fun order(server: String) = try {
+        ReaderJson.order(prefs.getString("order:$server", null) ?: "[]")
+    } catch (_: RuntimeException) {
+        emptyList()
+    }
+
+    fun setOrder(server: String, choices: List<Choice>) {
+        val value = if (choices.isEmpty()) null else ReaderJson.encodeOrder(choices)
+        prefs.edit().putString("order:$server", value).apply()
+    }
+
     fun saved(server: String) = try {
         ReaderJson.terms(prefs.getString("saved:$server", null) ?: "[]")
     } catch (_: RuntimeException) {

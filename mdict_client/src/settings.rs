@@ -1,7 +1,61 @@
-use crate::{DEFAULT_FONT_SIZE, navigation::Lookup};
+use crate::{DEFAULT_FONT_SIZE, api::Dictionary, navigation::Lookup};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::Write,
+    path::PathBuf,
+};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Choice {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// The empty name is the synthetic All tab. New dictionaries join a full
+/// collection, but should not expand an explicitly selected subset.
+pub fn choices(catalog: &[Dictionary], saved: &[Choice]) -> Vec<Choice> {
+    let names = catalog.iter().map(|d| &d.name).filter(|n| !n.is_empty());
+    let mut remaining: HashSet<_> = names.clone().collect();
+    let mut choices: Vec<_> = saved
+        .iter()
+        .filter(|c| remaining.remove(&c.name))
+        .cloned()
+        .collect();
+    if !choices.iter().any(|c| c.enabled) {
+        return names
+            .map(|name| Choice {
+                name: name.clone(),
+                enabled: true,
+            })
+            .collect();
+    }
+    let enabled = saved.iter().all(|c| c.enabled);
+    choices.extend(
+        names
+            .filter(|name| remaining.remove(name))
+            .map(|name| Choice {
+                name: name.clone(),
+                enabled,
+            }),
+    );
+    choices
+}
+
+/// Default All needs neither a stored preference nor explicit query parameters.
+pub fn lookup_order(catalog: &[Dictionary], choices: &[Choice]) -> Vec<String> {
+    let selected = choices.iter().filter(|c| c.enabled).map(|c| &c.name);
+    if selected
+        .clone()
+        .eq(catalog.iter().map(|d| &d.name).filter(|n| !n.is_empty()))
+    {
+        vec![]
+    } else {
+        selected.cloned().collect()
+    }
+}
 
 fn default_size(size: &i32) -> bool {
     *size == DEFAULT_FONT_SIZE
@@ -20,6 +74,8 @@ pub struct Settings {
     // different base path on the same host, has a separate collection.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     saved_words: BTreeMap<String, Vec<Lookup>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    dictionary_order: BTreeMap<String, Vec<Choice>>,
 }
 
 impl Default for Settings {
@@ -31,11 +87,28 @@ impl Default for Settings {
             remember: false,
             font_size: DEFAULT_FONT_SIZE,
             saved_words: BTreeMap::new(),
+            dictionary_order: BTreeMap::new(),
         }
     }
 }
 
 impl Settings {
+    pub fn choices(&self, catalog: &[Dictionary]) -> Vec<Choice> {
+        let saved = self
+            .dictionary_order
+            .get(&self.endpoint)
+            .map_or(&[][..], Vec::as_slice);
+        choices(catalog, saved)
+    }
+
+    pub fn set_order(&mut self, order: Vec<Choice>) {
+        if order.is_empty() {
+            self.dictionary_order.remove(&self.endpoint);
+        } else {
+            self.dictionary_order.insert(self.endpoint.clone(), order);
+        }
+    }
+
     fn path() -> Result<PathBuf> {
         Ok(dirs::config_dir()
             .context("No configuration directory")?
@@ -97,6 +170,53 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_uses_stable_names_and_keeps_custom_choices_per_server() {
+        let catalog = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| Dictionary {
+                    name: name.to_string(),
+                    title: String::new(),
+                    entries: 3,
+                })
+                .collect::<Vec<_>>()
+        };
+        let source = catalog(&["", "A", "B", "C & 中文"]);
+        let mut prefs = Settings::default();
+        let mut full = prefs.choices(&source);
+        assert!(lookup_order(&source, &full).is_empty());
+        full.reverse();
+        assert_eq!(lookup_order(&source, &full), ["C & 中文", "B", "A"]);
+        let changed = catalog(&["", "New", "B", "C & 中文"]);
+        assert_eq!(
+            lookup_order(&changed, &choices(&changed, &full)),
+            ["C & 中文", "B", "New"]
+        );
+        full[1].enabled = false;
+        prefs.set_order(full);
+        let mut restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(
+            lookup_order(&source, &restored.choices(&source)),
+            ["C & 中文", "A"]
+        );
+        assert_eq!(
+            lookup_order(&changed, &restored.choices(&changed)),
+            ["C & 中文"]
+        );
+        let missing = catalog(&["", "B"]);
+        assert!(restored.choices(&missing)[0].enabled);
+        restored.endpoint.push_str("another/");
+        assert!(lookup_order(&source, &restored.choices(&source)).is_empty());
+        prefs.set_order(vec![]);
+        assert!(
+            !serde_json::to_string(&prefs)
+                .unwrap()
+                .contains("dictionary_order")
+        );
+    }
 
     #[test]
     fn existing_settings_keep_their_defaults_without_creating_a_word_list() {

@@ -7,6 +7,24 @@ import java.text.BreakIterator
 import java.util.Locale
 
 data class Source(val name: String, val entries: Long)
+data class Catalog(val sources: List<Source>, val orderedLookup: Boolean)
+data class Suggestion(val word: String, val dictionary: String = "", val meaning: String = "")
+data class Choice(val name: String, val enabled: Boolean = true)
+
+fun dictionaryChoices(sources: List<Source>, saved: List<Choice>): List<Choice> {
+    val remaining = sources.mapTo(linkedSetOf()) { it.name }
+    val known = saved.filter { remaining.remove(it.name) }
+    if (known.none { it.enabled }) return sources.map { Choice(it.name) }
+    // Respect a chosen subset even when new books appear on this server.
+    val includeNew = saved.all { it.enabled }
+    return known + remaining.map { Choice(it, includeNew) }
+}
+
+fun lookupOrder(sources: List<Source>, choices: List<Choice>): List<String> {
+    val selected = choices.filter { it.enabled }.map { it.name }
+    return if (selected == sources.map { it.name }) emptyList() else selected
+}
+
 data class Term(val word: String, val dictionary: String = "") {
     val sourceName: String get() = dictionary.ifEmpty { "All dictionaries" }
 }
@@ -30,20 +48,39 @@ object ReaderJson {
     private fun JsonObject.array(name: String) =
         get(name)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
 
-    fun sources(json: String): List<Source> {
+    fun catalog(json: String): Catalog {
         val root = JsonParser.parseString(json).asJsonObject
         require(root["dictionaries"]?.isJsonArray == true)
-        return root.array("dictionaries").map {
+        val sources = root.array("dictionaries").map {
             val d = it.asJsonObject
             Source(d.text("name"), d.text("entries").toLongOrNull() ?: 0)
         }.filter { it.name.isNotBlank() }.distinctBy { it.name }
+        return Catalog(sources, root.text("ordered_lookup").toBoolean())
     }
 
-    fun suggestions(json: String): List<String> {
+    fun encodeOrder(choices: List<Choice>) = JsonArray().apply {
+        choices.forEach { choice ->
+            add(JsonObject().apply {
+                addProperty("name", choice.name)
+                addProperty("enabled", choice.enabled)
+            })
+        }
+    }.toString()
+
+    fun order(json: String): List<Choice> = JsonParser.parseString(json).asJsonArray.map {
+        val choice = it.asJsonObject
+        Choice(choice.text("name"), choice.text("enabled").toBooleanStrict())
+    }
+
+    fun suggestions(json: String): List<Suggestion> {
         val root = JsonParser.parseString(json).asJsonObject
         val key = if (root.has("suggestions")) "suggestions" else "words"
         require(root[key]?.isJsonArray == true)
-        return root.array(key).map { it.asString }.filter { it.isNotBlank() }.distinct()
+        val previews = root["previews"]?.takeIf { it.isJsonObject }?.asJsonObject
+        return root.array(key).map { it.asString }.filter { it.isNotBlank() }.distinct().map { word ->
+            val preview = previews?.get(word)?.takeIf { it.isJsonObject }?.asJsonObject
+            Suggestion(word, preview?.text("dictionary").orEmpty(), preview?.text("text")?.trim().orEmpty())
+        }
     }
 
     fun sections(json: String): List<Section> = JsonParser.parseString(json).asJsonArray.map {

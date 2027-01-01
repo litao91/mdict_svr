@@ -33,10 +33,21 @@ To stop all use of the token, run `mdict_svr token revoke <ID>` on the server.
 ## Look up a word
 
 - Search all dictionaries or tap a dictionary name to narrow the search.
-  Choose a suggestion or use the keyboard's search key for an exact lookup.
+  Suggestions and exact matches show a short meaning as you type. In
+  **All**, the app shows the first selected dictionary with a definition
+  and names it beside the word. Tap the suggestion to read the entry or
+  use the keyboard's search key for an exact lookup. Older servers that
+  omit previews still show the word list.
+- Open the dictionary picker and tap **Customize All**. Check the dictionaries
+  to include, use the arrow buttons to order them, and tap **Apply**. This
+  switches the search or open definition to **All**. The same editor in
+  **Settings** lets you change the list without opening a word.
+  **Reset** restores every dictionary in server order. The app saves your
+  choices on this device for each server. Unchecked dictionaries remain
+  available individually.
 - Tap a word in a definition to follow it. **Back** restores the previous word
   and source. Change the dictionary above an entry to look up the same word
-  elsewhere.
+  elsewhere. The word and bookmark stay visible while definitions scroll.
 - Tap a recording to play it. Tap again to stop. Open illustrations for
   pinch zoom, double-tap zoom and panning. The server needs ffmpeg for Speex
   recordings used by some dictionaries.

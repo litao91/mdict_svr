@@ -154,7 +154,9 @@ curl -H "Authorization: Bearer $TOKEN" -i http://127.0.0.1:8080/health
 ### `GET /dicts`
 
 Lists every loaded dictionary with its metadata. Use it to discover the valid
-`?dict=` names.
+`?dict=` names. The top-level `ordered_lookup` flag indicates support for
+repeated `dict` parameters on `/lookup`, `/word/{word}` and `/suggest`.
+Older servers omit this flag and accept one dictionary per request.
 
 **Query parameters**: none.
 
@@ -162,6 +164,7 @@ Lists every loaded dictionary with its metadata. Use it to discover the valid
 
 ```json
 {
+  "ordered_lookup": true,
   "dictionaries": [
     {
       "name": "oxford",
@@ -211,7 +214,7 @@ Primary lookup. Returns the definition of a word as HTML or Markdown.
 | Name | Required | Default | Description |
 | --- | --- | --- | --- |
 | `word` | **yes** | — | The headword. Percent-encode spaces/punctuation. Blank → `400`. |
-| `dict` | no | *all* | Restrict to one dictionary by name. Unknown name → `404`. Omit to search every dictionary. |
+| `dict` | no | *all* | Repeat to search only the named dictionaries in the given order. An unknown name returns `404`. |
 | `except` | no | *none* | Leave a dictionary out of an all-dictionary search; repeat the parameter to name several. Ignored when `dict` is given. Its presence always wraps the response per dictionary, so a single match stays attributable. |
 | `format` | no | `html` | `html`, `md`/`markdown`/`text/markdown`/`text/x-markdown` for Markdown, `reader` for text sections, or `json`/`application/json`. Also inferred from `Accept`. |
 
@@ -324,8 +327,9 @@ touches the TEXT arena.
 | Name | Required | Default | Description |
 | --- | --- | --- | --- |
 | `q` | no | `""` | The partial input. `word` and `prefix` are accepted as aliases (first present wins). Missing/empty returns the alphabetically first headwords. |
-| `dict` | no | *all* | Restrict to one dictionary by name. Unknown name → `404`. Omit to search every dictionary. |
+| `dict` | no | *all* | Repeat to search only the named dictionaries in the given order. An unknown name returns `404`. |
 | `limit` | no | `20` | Max suggestions, clamped to `1..=100`. |
+| `preview` | no | `false` | Include a short plain-text meaning and its source for each of the first 40 suggestions with nonempty input. |
 | `fuzzy` | no | `false` | Also run a typo-tolerant pass (Levenshtein ≤ 2, closest first, ties by shared prefix) when the input is at least 4 characters and is not itself a headword. Scans every key, so leave it off for keystrokes and turn it on once the input settles. |
 
 **Response** `200 application/json`
@@ -359,6 +363,28 @@ touches the TEXT arena.
 - `count` is `suggestions.length` (≤ `limit`).
 - `words` contains the same array as `suggestions` for the desktop and Fluent
   readers. Requests using `prefix` default to a limit of 40.
+- With `preview=true`, `previews` maps a suggested word to an object with
+  `dictionary` and `text`. Sources are tried in the requested order, or
+  server order for an unrestricted request. The server skips audio-only
+  entries and entries that contain only pronunciation or usage labels. For
+  an arrow linking to another headword, it can follow one link within the
+  same dictionary. Words without a readable meaning remain in `suggestions`
+  and have no preview. Clients can render the word alone if the map or key
+  is absent. Text longer than 140 characters ends with an ellipsis.
+
+For example, `/suggest?q=appl&preview=true&dict=OALD9&dict=CALD4` can
+include this field in addition to the regular suggestion list.
+
+```json
+{
+  "previews": {
+    "apple": {
+      "dictionary": "OALD9",
+      "text": "a round fruit with shiny red or green skin and firm white flesh"
+    }
+  }
+}
+```
 
 **Errors**
 
@@ -483,7 +509,10 @@ is needed at runtime.
 | `GET /_mdict/search.js` | Fluent reader module | Token or session |
 
 Use query parameters for shareable lookups, such as
-`/?word=apple&dict=OALD9`. Omitting `dict` searches all dictionaries.
+`/?word=apple&dict=OALD9`. Repeat `dict` to share an ordered selection, for
+example `/?word=apple&dict=OALD9&dict=CALD4`. This leaves the recipient's
+saved **All** selection intact. Omitting `dict` uses the browser's **All**
+selection, which defaults to every dictionary in server order.
 Browser history restores prior entries without reloading. This leaves
 root-relative paths such as `/txbapple.jpg` available for dictionary assets.
 
@@ -665,8 +694,20 @@ passed to `serve`:
      level above the `##` the converter gives an entry's headword.
    - `X-Dictionary` lists all matching names, comma-separated, in search order.
 
-When `dict=NAME` is given, only that dictionary is searched (unknown name →
-`404`), and a single match is returned unwrapped.
+With explicit names, only the named dictionaries are searched. Repeat
+`dict` in the desired order. For example, the following request searches
+OALD9 first, then CALD4, and skips other dictionaries.
+
+```http
+GET /lookup?word=apple&format=reader&dict=OALD9&dict=CALD4
+```
+
+Duplicate names count once, at their first position. Encode each name
+separately, including any commas in the name. An unknown dictionary returns
+`404`. A dictionary with no entry for the word contributes no section.
+The same selection works for all definition formats. For `/suggest`,
+the order determines which dictionaries contribute before the limit is
+reached. Prefix suggestions keep their alphabetical display order.
 
 ## Error reference
 

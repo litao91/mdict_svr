@@ -91,10 +91,20 @@ for hover lookup, keyboard shortcuts, media and saved words.
 Fluent keeps the selected word and dictionary in the URL, for example
 `/?word=apple&dict=OALD9`. Bookmark or share that URL to open the same
 entry after sign-in. Browser Back and Forward move between lookups without
-reloading the page. Leave out `dict` to search all dictionaries.
+reloading the page. Leave out `dict` to use your **All** selection.
+Use `/?word=apple&dict=OALD9&dict=CALD4` to share an ordered pair of
+dictionaries without changing the recipient's saved selection.
 
 - Select a dictionary or **All** and type a word. Use the arrow keys to browse
   suggestions or press **Enter** to look up exactly what you typed.
+- On mobile, suggestions show a short meaning from the first selected
+  dictionary with a definition. In **All**, the source appears beside each
+  word. Tap a result to open the entry and collapse the preview list.
+- Open **» → Customize All** or **Options → Customize All**. Check the
+  dictionaries to search, move them up or down, and choose **Apply**. You
+  can also focus a checkbox and use **Alt+↑** or **Alt+↓** to move it. The
+  current word reopens in **All**. The headword stays visible as you scroll.
+  This works in the regular reader and in **Original entry**.
 - Click a word in a definition to follow it. The blue return arrow takes you
   back to your search. **Esc** clears the search and shows recent entries.
 - Select **Save** beside a word, then **Saved** in the toolbar to review
@@ -139,6 +149,28 @@ reader is open.
 | Ctrl++ / Ctrl+− | Increase or decrease the definition text size |
 | Ctrl+0 | Reset the definition text size |
 | Esc | Close a panel, stop audio, collapse recordings or clear the search |
+
+## Customize All across clients
+
+The web reader, desktop app and Android app each remember their own selection
+for each server. On Android, open the dictionary picker or **Settings**.
+On desktop, use the double chevron or the sliders menu. Choose **Customize
+All** in either menu.
+
+**All** starts with every dictionary in server order. You can reorder the
+whole list or choose a subset. A count such as **2/12** means that two
+dictionaries participate in **All**. The selection applies to suggestions,
+definitions and hover previews where available. You can still open any
+dictionary on its own. Saved words in **All** use your current selection.
+
+On Android and mobile web, changing the order also changes which meaning
+appears as you type. For example, moving **OALD9** above **CALD4** puts the
+Oxford definition first when both dictionaries have the word.
+
+Use **Select all** to include every dictionary without changing the order.
+**Reset** restores the server order and checks every dictionary. Choose
+**Apply** to save or **Cancel** to discard the draft. Newly added dictionaries
+join a full selection automatically and stay unchecked in a custom subset.
 
 ## Import dictionaries
 

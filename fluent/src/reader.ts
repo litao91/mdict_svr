@@ -12,12 +12,12 @@ export interface Section {
   runs: { text: string; italic: boolean; bold: boolean; link: string | null }[]
 }
 
-export type Definition = Section[] | { html: string }
+export type Definition = Section[] | { html: string; dictionaries: string[] }
 
-export function lookupURL(word: string, dictionary: string) {
+export function lookupURL(word: string, dictionary: string, linked: string[] = []) {
   const params = new URLSearchParams()
   if (word) params.set('word', word)
-  if (dictionary) params.set('dict', dictionary)
+  for (const name of dictionary ? [dictionary] : linked) params.append('dict', name)
   return params.size ? '/?' + params : '/'
 }
 
